@@ -17,7 +17,12 @@ namespace asi_overlay::shaders
         uintptr_t original{}, replacement{};
         Code code, declaration;
         DWORD usage{};
-        std::string hash, message;
+        std::string hash, message, profile, layout;
+
+        std::string Target() const
+        {
+            return profile.empty() ? Profile(code.front()) : profile;
+        }
         Source applied;
         unsigned draws{}, last{};
         bool hidden{}, deleted{};
