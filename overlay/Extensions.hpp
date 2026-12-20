@@ -27,12 +27,13 @@ namespace asi_overlay
         enum class Kind { Page, Rows, Menu };
         int id = 0;
         Kind kind = Kind::Page;
-        std::string parent;     // Page: the tree node ("Debug", "Tools", or a plugin id: under that plugin's pages)
-        std::string title;      // Page: its title in the tree; Menu: the menu bar menu ("Debug")
+        std::string parent;     // Page: the category ("Debug", "Tools", or a plugin id: under that plugin's pages)
+        std::string title;      // Page: its tab title; Menu: the menu bar menu ("Debug")
         std::string plugin, page, group; // Rows: plugin id, page id ("advanced"/"compatibility" for those), group
         Where where = Where::Bottom;
         double order = 0;       // smaller first; equal keys keep the order of registration
-        DrawFunction draw;
+        DrawFunction draw, details;
+        bool fullWidth = false;
         std::string error;      // set when the draw function threw: it isn't called again
     };
 
@@ -41,10 +42,12 @@ namespace asi_overlay
     class Extensions
     {
     public:
-        int AddPage(std::string parent, std::string title, DrawFunction draw, double order = 0)
+        int AddPage(std::string parent, std::string title, DrawFunction draw, double order = 0, DrawFunction details = {}, bool fullWidth = false)
         {
             Extension e;
             e.kind = Extension::Kind::Page;
+            e.fullWidth = fullWidth;
+            e.details = std::move(details);
             e.parent = std::move(parent);
             e.title = std::move(title);
             e.order = order;
@@ -106,7 +109,7 @@ namespace asi_overlay
             return out;
         }
 
-        // The tree nodes of pages that aren't under a plugin, in the order of their first page
+        // The categories of pages that aren't under a plugin, in the order of their first page
         std::vector<std::string> Nodes(const std::vector<std::string>& pluginIds) const
         {
             std::vector<std::string> nodes;

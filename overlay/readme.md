@@ -1,10 +1,35 @@
 # In-game overlay
 
-A developer menu drawn inside the game (ImGui), only in debug builds, opened with the fix's hotkey (Ctrl+F10) or
-Back + Start. It mirrors FusionFixHub: a tree of plugins and their pages on the left (the hub's order: the host
-first, then by priority), the page on the right, one line per setting. It is an editor in the sense of ASI Settings
-([SPEC.md](../asi_settings/SPEC.md), Roles): values change only through each plugin's runtime interface; the settings
-file is only read, for the player's saved choice ("FSR (running: SMAA)").
+Open the fullscreen developer menu with **Ctrl+F10** or **Back + Start** in a Debug build. The game
+keeps rendering behind the menu. The overlay consumes game input while open. Press **Esc** or **B** to
+back out of a control, popup or search, then close the menu.
+
+Plugins appear across the top in FusionFixHub order, host first. Their pages appear underneath, including
+**Advanced** for editor and file-only settings and **Compatibility** for workarounds. The last two group
+settings by file section. Empty groups and pages are omitted. Additional tabs such as Debug appear when
+the fix registers them. The active tab stays visible as the row fills up.
+
+| Action | Keyboard or mouse | Controller |
+|---|---|---|
+| Change plugin or extension tab | Q / E or click a tab | LB / RB |
+| Change page | PgUp / PgDn or click a page | L3 / R3, also LT / RT when available |
+| Focus a row | Hover or Up / Down | D-pad or left stick |
+| Change a value | Left / Right, click arrows or drag a slider | Left / Right |
+| Open a list or confirm | Enter or click the value | A |
+| Reset the focused setting | Delete | X |
+| Open row actions | Right-click | Y |
+| Search all plugins by name or id | Ctrl+F | Select the search field |
+| Review a page reset or global reset | F7 or F6 | Select the footer button |
+
+The right pane shows the description, default, id, restart requirements and any difference between
+saved and running values. A diamond marks a modified value. **R** means a restart is required and **R!**
+means a restart is pending. **file** rows are read-only. Row actions include copying the id or saved value
+and choosing special or suggested values. Use **View** for ids, group expansion and dark or light colors.
+The default is dark.
+
+The preset selector applies to its plugin. Presets and bulk resets show a list of changes before applying.
+Resets skip unavailable and file-only settings. The overlay reads saved choices from the file and sends
+edits through the plugin's runtime interface as described in [ASI Settings](../asi_settings/SPEC.md).
 
 ## Debug builds only
 
@@ -23,14 +48,6 @@ Ctrl must be held).
 - `Supporter.hpp`: the supporter token check and the panel's texts (below).
 - `SettingsModel.hpp`: the model without ImGui (pages in the hub's order, presets, saved vs running values, search).
 - `Extensions.hpp`: the registry of extra pages, rows and menus (below).
-
-What it shows: every setting, all tiers. Menu pages with their groups; then **Advanced** (editor and file-only
-settings) and **Compatibility**, both grouped by section of the file. Empty pages and groups never show. Markers
-after a label: `●` not the default, `R` applies after a restart (orange: restart to apply), `file` file-only. The
-hovered or focused item's description is in the status line at the bottom. One preset combo per plugin page (no
-game-wide preset in the game). Right-click a row (pad: Y) for Reset to default / Copy id / special values;
-Delete or the pad's X resets the focused setting. LB/RB (Ctrl+PgUp/PgDn) change pages, Ctrl+F searches.
-View menu: Show ids, expand/collapse groups, dark/light (default: Windows' app theme, like the hub).
 
 ## Supporter check
 
@@ -59,12 +76,12 @@ draws. Each fix DLL has its own registry.
 static bool freeze = false;
 static float speed = 1.0f;
 
-// A page in the tree: under a node of its own ("Debug", "Tools", ...) or under a plugin (its id)
+// A page under its own tab ("Debug", "Tools", ...) or a plugin id
 asi_overlay::Overlay::AddPage("Debug", "Camera", [](asi_overlay::OverlayUI& ui)
 {
     ui.Toggle("Freeze camera", freeze, "Stops the camera where it is");
     ui.Slider("Speed", speed, 0.1f, 4.0f, "%.1f x");
-    if (ui.Button("Teleport to marker")) { /* ... */ }
+    if (ui.Button("Teleport to marker", "Moves the player to the map marker", "Go")) { /* ... */ }
     ui.Value("Position", "123.4, 56.7, 8.9");
     if (ui.Section("More"))
         ImGui::TextUnformatted("Raw ImGui works too: the overlay's context is current.");
@@ -84,10 +101,82 @@ asi_overlay::Overlay::AddMenu("Debug", [](asi_overlay::OverlayUI&)
 });
 ```
 
-- Every `Add*` takes an optional order key (smaller first; equal keys keep the registration order) and returns an
+For a preview or custom inspector, pass a second draw function after the order key. It runs in the
+right pane after the description. Use `AddFullPage` for editors that lay out their own columns.
+Both callbacks use the same render thread and error handling as regular pages.
+
+```cpp
+asi_overlay::Overlay::AddPage("Tools", "Capture", drawControls, 0, drawPreview);
+asi_overlay::Overlay::AddFullPage("Shaders", "Source", drawEditor);
+```
+
+- Each registration takes an optional order key (smaller first; equal keys keep the registration order) and returns an
   id for `asi_overlay::Overlay::Remove(id)`.
 - The draw function runs on the render thread inside the overlay's frame, only while that page/menu is shown.
 - A function that throws (or crashes) is switched off and its page shows the error; the game goes on.
 - The overlay saves nothing for extensions: keep your state yourself (statics, your own objects, your settings).
 - `OverlayUI` helpers: `Toggle`, `Slider`, `SliderInt`, `Combo`, `Button`, `Value`, `Text`, `Section`, `Separator`,
-  `Hint` (the status line text for the last item), `LabelWidth`/`ControlWidth` for your own rows.
+  `Hint` (the details pane text for the last item), `LabelWidth`/`ControlWidth` for your own rows. `Button` takes the
+  button's text as its third argument ("Open >" without it, for a row that opens something).
+- `overlay.SelectPage(id)` shows a page by the id its `AddPage` returned. `overlay.pageHotkey` (a virtual key, with Ctrl)
+  and `overlay.pageHotkeyTarget` (that id) open the overlay on that page; the key closes it again there.
+
+## Debug menu and free camera
+
+`overlay/Debug.hpp` and `overlay/DebugPage.hpp` give every fix the same debug tools. Without `ASI_OVERLAY` everything
+in them is an empty inline function.
+
+- **Free camera (Ctrl+B).** The fix finds where the game hands the view to the renderer (eye, forward/target, up,
+  FOV) and calls `asi_debug::FreeCamera::Update(dt, position, forward, up, &fov)` there with the game's values; while
+  flying it returns true and the values are the camera's, to write back. Keys: WASD, E/Space up, Q/C down, Shift
+  faster, Alt slower, arrows look; the mouse looks; pad: left stick moves, right stick looks, triggers up/down, RB
+  faster, LB slower. Set `FreeCamera::speed` and `FreeCamera::maxSpeed` for the game's units, `rightHanded` for its
+  axes and `FreeCamera::window` to the game window. Pass the game window's messages to `FreeCamera::Message` before
+  the game sees them (keys, raw mouse) and stop the game's own input while `FreeCamera::BlocksGameInput()`.
+- **Debug menu (Ctrl+M).** `asi_debug::AddMenuPage(&overlay)` adds the "Debug menu" page and sets Ctrl+M to open it.
+  It shows the camera's settings and whatever the fix provides: `Menu::SetTime`, `SetWeather`, `SetTeleport` and
+  `SetSpeed`. The page runs on the render thread: a setter that changes game state should queue the change and apply it
+  on the game's own thread.
+- **Hooks stack.** Other mods (debug menus, trainers) must keep working with a Debug build: hook with SafetyHook
+  inline hooks, or replace a table entry and call the previous one, never assume to be first.
+- Camera updates may run on several worker threads at once (Resident Evil 5 does): fly only the view that is shown
+  (the first viewport's camera) and keep any per-update state free of races.
+
+## Shaders (D3D8 and D3D9)
+
+In a build with `ASI_OVERLAY`, include the appropriate device SDK header, then
+`overlay/shaders/Page.hpp`. Attach immediately after successful device creation, before giving the device
+to the game. Use one of these calls in the corresponding renderer translation unit.
+
+```cpp
+asi_overlay::shaders::Attach8(device8);
+asi_overlay::shaders::Attach<IDirect3DVertexShader9*, IDirect3DPixelShader9*>(device9);
+```
+
+By default the extension counts frames at device Present. For a renderer with its own Present callback,
+pass `true` as the second argument at creation and call the same function with `(device9, true, true)` at
+each frame boundary. This also follows device and method-table changes. Install the renderer hooks first.
+With SafetyHook available, D3D9 intercepts distinct method implementations to catch cached calls.
+Other methods chain the previous table entries. Keep the fix loaded for the life of the process.
+If the host destroys or replaces a device while edits are active, call
+`asi_overlay::shaders::Capture<IDirect3DDevice9, IDirect3DVertexShader9*, IDirect3DPixelShader9*>::Detach(device9)`
+or `asi_overlay::shaders::Capture<IDirect3DDevice8, DWORD, DWORD>::Detach(device8)` before final release
+to drop replacements and their references to the device.
+With no `ASI_OVERLAY` the headers are empty, so guard the include and attachment calls.
+
+Open **Debug → Shaders**. Creation order, profile and CRC32 identify each entry. Draw counts cover the
+last completed frame and start when the page first opens. Filter by part of the hash or **Used this frame**.
+Select an entry for its assembly and the last sampled values of explicitly addressed float registers.
+Relative indexing and constants defined inside the program cannot be resolved from device registers alone.
+**Hide draws** skips draws with that shader until unchecked or reverted.
+
+Edit assembly in place, or select **HLSL** for shader models 2 and 3 and write a `main` function targeting
+the displayed profile. **Apply** compiles and redirects bindings. A failed edit leaves the previous program
+in place. **Revert** restores the original and clears the hide flag. It leaves files on disk.
+**Save** writes the editor text to `FusionFixShaders/<CRC32>.asm` or `.hlsl` beside the game executable.
+**Load** reads it into the editor. The newest file wins, with HLSL first on a timestamp tie.
+At startup, matching creations automatically try saved overrides. Move both files out to disable persistence.
+
+Disassembly, HLSL and assembly use the system shader compiler (`d3dcompiler_47.dll`). For shader model 1
+the editor tries the installed system D3DX9 assembler first and falls back to the compiler. D3D8 vertex
+replacements reuse the original declaration and usage. Fixed-function vertex formats have no code to edit.

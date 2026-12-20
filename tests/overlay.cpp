@@ -120,6 +120,24 @@ TEST_CASE("overlay: without a valid supporter token the panel opens instead of t
     CHECK(!Drew(overlay, "###FusionFixOverlay"));
     overlay.SetOpen(false);
 
+    int rows = 0, details = 0, wide = 0, other = 0;
+    bool enabled = false;
+    int amount = 5, mode = 0;
+    float speed = 1;
+    auto camera = overlay.AddPage("Debug", "Camera", [&](asi_overlay::OverlayUI& ui)
+    {
+        ++rows;
+        ui.Toggle("Free camera", enabled, "Move the camera independently.");
+        ui.Slider("Speed", speed, 0.1f, 4.0f);
+        ui.SliderInt("Distance", amount, 0, 10);
+        ui.Combo("Mode", mode, { "Follow", "Orbit" });
+        if (ui.Section("Position")) ui.Value("Height", "12 m");
+        ui.Button("Restore camera");
+        ui.Text("Camera controls");
+    }, 0, [&](asi_overlay::OverlayUI&) { ++details; });
+    auto time = overlay.AddPage("Debug", "Time", [&](asi_overlay::OverlayUI&) { ++other; });
+    auto source = overlay.AddFullPage("Shaders", "Source", [&](asi_overlay::OverlayUI&) { ++wide; });
+
     // Valid: the settings window
     overlay.supporterKeys = TestKeys;
     overlay.SetOpen(true);
@@ -127,7 +145,44 @@ TEST_CASE("overlay: without a valid supporter token the panel opens instead of t
     CHECK(!overlay.ShowsSupporterPanel());
     CHECK(Drew(overlay, "###FusionFixOverlay"));
     CHECK(!Drew(overlay, "###FusionFixSupporter"));
+    CHECK(rows == 2 && details == rows && wide == 0 && other == 0);
+    {
+        asi_overlay::Overlay::Scope scope(overlay);
+        auto root = ImGui::FindWindowByName("###FusionFixOverlay");
+        REQUIRE(root);
+        CHECK(root->Pos.x == 0 && root->Pos.y == 0);
+        CHECK(root->Size.x == ImGui::GetIO().DisplaySize.x && root->Size.y == ImGui::GetIO().DisplaySize.y);
+        auto key = [&](ImGuiKey k)
+        {
+            ImGui::GetIO().AddKeyEvent(k, true);
+            overlay.NewFrame();
+            ImGui::GetIO().AddKeyEvent(k, false);
+            overlay.NewFrame();
+        };
+        key(ImGuiKey_PageDown);
+        CHECK(other == 2);
+        key(ImGuiKey_E);
+        CHECK(wide == 2 && rows == details);
+        overlay.Gamepad(0x400);
+        overlay.NewFrame();
+        overlay.Gamepad(0);
+        overlay.NewFrame();
+        CHECK(rows > 2 && rows == details);
+        key(ImGuiKey_RightArrow);
+        CHECK(enabled);
+        key(ImGuiKey_DownArrow);
+        key(ImGuiKey_RightArrow);
+        CHECK(speed > 1);
+        key(ImGuiKey_DownArrow);
+        key(ImGuiKey_DownArrow);
+        key(ImGuiKey_Enter);
+        CHECK(ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+        key(ImGuiKey_Escape);
+        CHECK(overlay.IsOpen() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup));
+    }
     overlay.SetOpen(false);
+
+    CHECK(overlay.Remove(camera) && overlay.Remove(time) && overlay.Remove(source));
 
     // Expired: the panel again, checked at each open
     Write(overlay.supporterFile, Sign(now - 35 * 86400, now - 60));

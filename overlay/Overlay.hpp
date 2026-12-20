@@ -22,7 +22,7 @@ extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM,
 
 namespace asi_overlay
 {
-    // What extension pages draw with: rows in the overlay's idiom (label left, control right, hint in the status line).
+    // What extension pages draw with: rows in the overlay's idiom (label left, control right, hint in the details pane).
     // Plain ImGui calls work too: the overlay's context is current while a page draws. Nothing is saved by the overlay:
     // extensions own their state (keep it in statics or your own objects).
     class OverlayUI
@@ -31,50 +31,199 @@ namespace asi_overlay
         OverlayUI(float labelWidth, float controlWidth, std::string& status, std::string& hoverStatus)
             : labelWidth(labelWidth), controlWidth(controlWidth), status(status), hoverStatus(hoverStatus) {}
 
-        bool Toggle(const char* label, bool& value, const char* hint = nullptr) { Label(label, hint); bool c = ImGui::Checkbox("##v", &value); return End(hint, c); }
+        static int Direction()
+        {
+            if ((ImGui::GetCurrentContext()->LastItemData.ItemFlags & ImGuiItemFlags_Disabled) || !ImGui::IsItemFocused() || ImGui::IsItemActive() || ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return 0;
+            auto pressed = [](ImGuiKey a, ImGuiKey b, ImGuiKey c)
+            {
+                return ImGui::IsKeyPressed(a) || ImGui::IsKeyPressed(b) || ImGui::IsKeyPressed(c);
+            };
+            int step = int(pressed(ImGuiKey_RightArrow, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickRight))
+                     - int(pressed(ImGuiKey_LeftArrow, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadLStickLeft));
+            if (step) ImGui::NavMoveRequestCancel();
+            return step;
+        }
+
+        // Keep one navigation target per row, including both arrow hit areas.
+        void Label(const char* label)
+        {
+            ImGui::PushID(label);
+            ImGui::PushStyleColor(ImGuiCol_NavCursor, ImVec4(0, 0, 0, 0));
+            start = ImGui::GetCursorScreenPos();
+            float f = ImGui::GetFontSize();
+            ImGui::Dummy(ImVec2(labelWidth, ImGui::GetFrameHeight()));
+            ImGui::SameLine(0, 0);
+            ImGui::SetNextItemWidth(controlWidth);
+            auto draw = ImGui::GetWindowDrawList();
+            draw->PushClipRect(start, ImVec2(start.x + labelWidth - f * 0.4f, start.y + ImGui::GetFrameHeight()), true);
+            draw->AddText(ImVec2(start.x + f, start.y + ImGui::GetStyle().FramePadding.y), ImGui::GetColorU32(ImGuiCol_Text), label);
+            draw->PopClipRect();
+        }
+
+        bool End(const char* hint, bool result)
+        {
+            auto draw = ImGui::GetWindowDrawList();
+            ImVec2 end(start.x + labelWidth + controlWidth, start.y + ImGui::GetFrameHeight());
+            auto& g = *ImGui::GetCurrentContext();
+            bool hover = ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(start, end) && !g.NavHighlightItemUnderNav;
+            if (hover && !ImGui::IsAnyItemActive() && ImGui::GetItemID() && !(g.LastItemData.ItemFlags & ImGuiItemFlags_Disabled)
+                && (g.IO.MouseDelta.x || g.IO.MouseDelta.y || ImGui::IsMouseClicked(0)))
+                ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+            auto faint = ImGui::GetColorU32(ImGuiCol_Text, 0.10f);
+            draw->AddLine(ImVec2(start.x, end.y), end, faint);
+            if (hover && hint) hoverStatus = hint;
+            else Hint(hint);
+            if (ImGui::IsItemFocused() || hover)
+            {
+                auto clear = ImGui::GetColorU32(ImGuiCol_Text, 0.015f);
+                auto edge = ImGui::GetColorU32(ImGuiCol_Text, 0.22f);
+                draw->AddRectFilledMultiColor(start, end, edge, faint, edge, clear);
+                draw->AddRect(start, end, ImGui::GetColorU32(ImGuiCol_Text, 0.67f));
+            }
+            ImGui::PopStyleColor();
+            ImGui::PopID();
+            return result;
+        }
+
+        int Selector(const char* preview, int index, int count, bool& activate)
+        {
+            float f = ImGui::GetFontSize();
+            auto pos = ImGui::GetCursorScreenPos();
+            activate = ImGui::InvisibleButton("##v", ImVec2(controlWidth, ImGui::GetFrameHeight()), ImGuiButtonFlags_EnableNav);
+            if (ImGui::IsItemFocused() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)
+                && !(ImGui::GetCurrentContext()->LastItemData.ItemFlags & ImGuiItemFlags_Disabled)
+                && (ImGui::IsKeyPressed(ImGuiKey_Enter, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceDown, false)))
+                activate = true;
+            int step = Direction();
+            float x = ImGui::GetIO().MousePos.x - pos.x;
+            if (activate && ImGui::IsMouseReleased(ImGuiMouseButton_Left) && ImGui::IsItemHovered() && (x < f * 2 || x > controlWidth - f * 2))
+            {
+                step = x < f * 2 ? -1 : 1;
+                activate = false;
+            }
+            auto draw = ImGui::GetWindowDrawList();
+            float y = pos.y + ImGui::GetFrameHeight() * 0.5f;
+            for (int sign : { -1, 1 })
+            {
+                float edge = pos.x + controlWidth * 0.5f + sign * (controlWidth * 0.5f - f);
+                for (int side : { -1, 1 })
+                    draw->AddLine(ImVec2(edge, y), ImVec2(edge - sign * f * 0.22f, y + side * f * 0.27f), ImGui::GetColorU32(ImGuiCol_Text), f * 0.075f);
+            }
+            ImGui::RenderTextClipped(ImVec2(pos.x + f * 1.6f, pos.y), ImVec2(pos.x + controlWidth - f * 1.6f, y * 2 - pos.y), preview, nullptr, nullptr, ImVec2(0.5f, 0.5f));
+            int segments = std::min(count, 48);
+            float w = std::min(controlWidth * 0.68f, f * 1.6f * segments);
+            float bottom = pos.y + ImGui::GetFrameHeight() - f * 0.24f;
+            for (int i = 0; i < segments; ++i)
+            {
+                float left = pos.x + (controlWidth - w) / 2 + w * i / segments;
+                draw->AddLine(ImVec2(left, bottom), ImVec2(left + w / segments * 0.9f, bottom),
+                    ImGui::GetColorU32(ImGuiCol_Text, index >= 0 && i == index * segments / count ? 1.0f : 0.26f), f * 0.11f);
+            }
+            return step;
+        }
+
+        bool Toggle(const char* label, bool& value, const char* hint = nullptr)
+        {
+            Label(label);
+            bool activate;
+            int step = Selector(value ? "On" : "Off", int(value), 2, activate);
+            if (activate || step) value = !value;
+            return End(hint, activate || step);
+        }
+
+        template<typename T>
+        bool Track(ImGuiDataType type, T& value, T low, T high, const char* format)
+        {
+            auto pos = ImGui::GetCursorScreenPos();
+            for (auto color : { ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive, ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive })
+                ImGui::PushStyleColor(color, ImVec4(0, 0, 0, 0));
+            bool changed = ImGui::SliderScalar("##v", type, &value, &low, &high, format);
+            ImGui::PopStyleColor(5);
+            float t = high == low ? 0 : float(std::clamp((double(value) - low) / (double(high) - low), 0.0, 1.0));
+            float f = ImGui::GetFontSize();
+            auto draw = ImGui::GetWindowDrawList();
+            float y = pos.y + ImGui::GetFrameHeight() - f * 0.24f;
+            for (int i = 0; i <= 40; ++i)
+            {
+                float x = pos.x + f + (controlWidth - 2 * f) * i / 40;
+                draw->AddLine(ImVec2(x, y), ImVec2(x, y - f * (i % 5 ? 0.12f : 0.23f)),
+                    ImGui::GetColorU32(ImGuiCol_Text, i <= t * 40 ? 0.85f : 0.32f), f * 0.09f);
+            }
+            float x = pos.x + f + (controlWidth - 2 * f) * t;
+            draw->AddRectFilled(ImVec2(x - f * 0.13f, y - f * 0.35f), ImVec2(x + f * 0.13f, y + 1), ImGui::GetColorU32(ImGuiCol_Text));
+            return changed;
+        }
+
         bool Slider(const char* label, float& value, float min, float max, const char* format = "%.2f", const char* hint = nullptr)
         {
-            Label(label, hint); ImGui::SetNextItemWidth(controlWidth);
-            return End(hint, ImGui::SliderFloat("##v", &value, min, max, format));
+            Label(label);
+            bool changed = Track(ImGuiDataType_Float, value, min, max, format);
+            int step = Direction();
+            if (step) value = std::clamp(value + step * (max - min) / 100, min, max);
+            return End(hint, changed || step);
         }
         bool SliderInt(const char* label, int& value, int min, int max, const char* format = "%d", const char* hint = nullptr)
         {
-            Label(label, hint); ImGui::SetNextItemWidth(controlWidth);
-            return End(hint, ImGui::SliderInt("##v", &value, min, max, format));
+            Label(label);
+            bool changed = Track(ImGuiDataType_S32, value, min, max, format);
+            int step = Direction();
+            if (step) value = int(std::clamp(double(value) + step, double(min), double(max)));
+            return End(hint, changed || step);
         }
-        bool Combo(const char* label, int& index, const std::vector<std::string>& items, const char* hint = nullptr)
+
+        bool Combo(const char* label, int& index, const std::vector<std::string>& items, const char* hint = nullptr, const char* fallback = "")
         {
-            Label(label, hint); ImGui::SetNextItemWidth(controlWidth);
+            Label(label);
+            bool activate;
+            int count = int(items.size());
+            int step = Selector(index >= 0 && index < count ? items[index].c_str() : fallback, index, count, activate);
             bool changed = false;
-            if (ImGui::BeginCombo("##v", index >= 0 && index < int(items.size()) ? items[size_t(index)].c_str() : ""))
+            if (step && count)
             {
-                for (int i = 0; i < int(items.size()); ++i)
-                    if (ImGui::Selectable(items[size_t(i)].c_str(), i == index)) { index = i; changed = true; }
-                ImGui::EndCombo();
+                index = index < 0 ? (step > 0 ? 0 : count - 1) : (index + step + count) % count;
+                changed = true;
             }
+            if (activate)
+            {
+                ImGui::OpenPopup("choices");
+                ImGui::SetNextWindowPos(ImVec2(ImGui::GetItemRectMin().x, ImGui::GetItemRectMax().y), ImGuiCond_Appearing);
+            }
+            if (ImGui::IsPopupOpen("choices"))
+                ImGui::SetNextWindowSizeConstraints(ImVec2(controlWidth, 0), ImVec2(std::max(controlWidth, ImGui::GetIO().DisplaySize.x * 0.6f), ImGui::GetIO().DisplaySize.y * 0.55f));
+            ImGui::PushStyleColor(ImGuiCol_NavCursor, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            if (ImGui::BeginPopup("choices"))
+            {
+                if (!count) ImGui::TextDisabled("No value can be used now");
+                for (int i = 0; i < count; ++i)
+                {
+                    ImGui::PushID(i);
+                    if (ImGui::Selectable(items[i].c_str(), i == index))
+                    {
+                        index = i;
+                        changed = true;
+                    }
+                    if (i == index) ImGui::SetItemDefaultFocus();
+                    ImGui::PopID();
+                }
+                ImGui::EndPopup();
+            }
+            ImGui::PopStyleColor();
             return End(hint, changed);
         }
-        // A button in the control column; true when pressed
-        bool Button(const char* label, const char* hint = nullptr)
+
+        // action: the button's own text, "Open >" (a dialog or page follows) when there is none
+        bool Button(const char* label, const char* hint = nullptr, const char* action = nullptr)
         {
-            ImGui::PushID(label);
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + labelWidth);
-            bool pressed = ImGui::Button(label, ImVec2(controlWidth, 0));
-            Hint(hint);
-            ImGui::PopID();
-            return pressed;
+            Label(label);
+            return End(hint, ImGui::Button(action ? (std::string(action) + "##" + label).c_str() : "Open   >", ImVec2(controlWidth, 0)));
         }
-        // A read-only row: label left, value right
         void Value(const char* label, const std::string& value, const char* hint = nullptr)
         {
-            ImGui::PushID(label);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(label);
-            Hint(hint);
-            ImGui::SameLine(labelWidth);
-            ImGui::TextUnformatted(value.c_str());
-            Hint(hint);
-            ImGui::PopID();
+            Label(label);
+            auto pos = ImGui::GetCursorScreenPos();
+            ImGui::Dummy(ImVec2(controlWidth, ImGui::GetFrameHeight()));
+            ImGui::RenderTextClipped(pos, ImGui::GetItemRectMax(), value.c_str(), nullptr, nullptr, ImVec2(0.5f, 0.5f));
+            End(hint, false);
         }
         void Text(const char* format, ...) IM_FMTARGS(2)
         {
@@ -84,9 +233,23 @@ namespace asi_overlay
             va_end(args);
         }
         // A collapsible section (open by default); draw its rows only when it returns true
-        bool Section(const char* title) { return ImGui::CollapsingHeader(title, ImGuiTreeNodeFlags_DefaultOpen); }
+        static bool Section(const char* title)
+        {
+            auto p = ImGui::GetCursorScreenPos();
+            float f = ImGui::GetFontSize();
+            float w = std::min(ImGui::GetContentRegionAvail().x * 0.7f, std::max(f * 14, ImGui::CalcTextSize(title, nullptr, true).x + f * 3));
+            auto draw = ImGui::GetWindowDrawList();
+            float y = p.y + ImGui::GetFrameHeight();
+            draw->AddQuadFilled(p, ImVec2(p.x + w, p.y), ImVec2(p.x + w + f, y), ImVec2(p.x, y), ImGui::GetColorU32(ImGuiCol_Text, 0.09f));
+            draw->AddLine(ImVec2(p.x, y), ImVec2(p.x + ImGui::GetContentRegionAvail().x, y), ImGui::GetColorU32(ImGuiCol_Text, 0.22f));
+            ImGui::PushStyleColor(ImGuiCol_Header, ImVec4(0, 0, 0, 0));
+            ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
+            bool expanded = ImGui::CollapsingHeader(title, ImGuiTreeNodeFlags_DefaultOpen);
+            ImGui::PopStyleColor(2);
+            return expanded;
+        }
         void Separator() { ImGui::Separator(); }
-        // The status line text for the last item while it is hovered or focused
+        // The details pane text for the last item while it is hovered or focused
         void Hint(const char* text)
         {
             if (!text || !*text) return;
@@ -97,21 +260,7 @@ namespace asi_overlay
         float ControlWidth() const { return controlWidth; }
 
     private:
-        void Label(const char* label, const char* hint)
-        {
-            ImGui::PushID(label);
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted(label);
-            Hint(hint);
-            ImGui::SameLine(labelWidth);
-        }
-        bool End(const char* hint, bool result)
-        {
-            Hint(hint);
-            ImGui::PopID();
-            return result;
-        }
-
+        ImVec2 start{};
         float labelWidth, controlWidth;
         std::string& status;
         std::string& hoverStatus;
@@ -137,6 +286,9 @@ namespace asi_overlay
         HMODULE host = nullptr;
         int hotkey = VK_F10;
         bool hotkeyCtrl = true;     // the hotkey toggles only with Ctrl held
+        // A second Ctrl hotkey that opens the overlay on one extension page (the debug menu's Ctrl+M), 0 for none
+        int pageHotkey = 0;
+        int pageHotkeyTarget = -1;
         std::string fallbackLanguage = "en";
         bool dark = true;
         // The overlay is a Supporter feature (Supporter.hpp): the token FusionFixHub keeps, checked at each open.
@@ -219,8 +371,23 @@ namespace asi_overlay
             selectFirstOfPlugin = page.empty();
         }
 
+        // Opens an extension page by the id AddPage returned
+        void SelectPage(int extension)
+        {
+            Scope scope(*this);
+            selected = "x:" + std::to_string(extension);
+            selectFirstOfPlugin = false;
+        }
+
         // ---- Extensions (overlay/readme.md, "Extending the overlay"): thread-safe, any time, this module's registry
-        static int AddPage(std::string parent, std::string title, DrawFunction draw, double order = 0) { return Registry().AddPage(std::move(parent), std::move(title), std::move(draw), order); }
+        static int AddPage(std::string parent, std::string title, DrawFunction draw, double order = 0, DrawFunction details = {})
+        {
+            return Registry().AddPage(std::move(parent), std::move(title), std::move(draw), order, std::move(details));
+        }
+        static int AddFullPage(std::string parent, std::string title, DrawFunction draw, double order = 0)
+        {
+            return Registry().AddPage(std::move(parent), std::move(title), std::move(draw), order, {}, true);
+        }
         static int AddRows(std::string plugin, std::string page, DrawFunction draw, Where where = Where::Bottom, std::string group = {}, double order = 0) { return Registry().AddRows(std::move(plugin), std::move(page), std::move(draw), where, std::move(group), order); }
         static int AddMenu(std::string menu, DrawFunction draw, double order = 0) { return Registry().AddMenu(std::move(menu), std::move(draw), order); }
         static bool Remove(int id) { return Registry().Remove(id); }
@@ -242,7 +409,7 @@ namespace asi_overlay
                 model.Discover(host, fallbackLanguage);
                 layouts.clear();
                 for (size_t i = 0; i < model.plugins.size(); ++i) layouts.push_back(model.Layout(i));
-                if (!themeSet) dark = !WindowsUsesLight();
+                if (!themeSet) dark = true;
                 model.message.clear();
                 GetClipCursor(&oldClip);
                 GetCursorPos(&oldCursor);
@@ -285,15 +452,33 @@ namespace asi_overlay
             std::unique_lock<std::recursive_mutex> taken;
             if (!gate.Enter(taken, msg, wp)) return false;
             Scope scope(*this, std::move(taken));
-            if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wp == WPARAM(hotkey) && !(lp & (1LL << 30)) && (!hotkeyCtrl || GetKeyState(VK_CONTROL) < 0))
+            // Ctrl from this window's own key messages as well as the keyboard's state
+            if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN || msg == WM_KEYUP || msg == WM_SYSKEYUP) && (wp == VK_CONTROL || wp == VK_LCONTROL || wp == VK_RCONTROL))
+                ctrlMessage = msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN;
+            if (msg == WM_KILLFOCUS)
+                ctrlMessage = false;
+            const bool ctrl = ctrlMessage || GetKeyState(VK_CONTROL) < 0;
+            if ((msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wp == WPARAM(hotkey) && !(lp & (1LL << 30)) && (!hotkeyCtrl || ctrl))
             {
                 SetOpen(!open);
                 hotkeyConsumed = true;
                 result = 0;
                 return true;
             }
+            if (pageHotkey && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wp == WPARAM(pageHotkey) && !(lp & (1LL << 30)) && ctrl)
+            {
+                // Closes the overlay when it already shows that page, else opens it there
+                bool shown = open && selected == "x:" + std::to_string(pageHotkeyTarget);
+                SetOpen(!shown);
+                if (!shown)
+                    SelectPage(pageHotkeyTarget);
+                pageHotkeyConsumed = true;
+                result = 0;
+                return true;
+            }
             // The hotkey's key up is swallowed only after its key down toggled the overlay
-            bool hotkeyUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP) && wp == WPARAM(hotkey) && std::exchange(hotkeyConsumed, false);
+            bool hotkeyUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP) && ((wp == WPARAM(hotkey) && std::exchange(hotkeyConsumed, false)) ||
+                (pageHotkey && wp == WPARAM(pageHotkey) && std::exchange(pageHotkeyConsumed, false)));
             if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATEAPP && !wp)) SetOpen(false);
             if (!open)
             {
@@ -393,6 +578,8 @@ namespace asi_overlay
                 button(ImGuiKey_GamepadDpadDown, 0x40); button(ImGuiKey_GamepadDpadLeft, 0x80);
                 button(ImGuiKey_GamepadFaceUp, 0x1000); button(ImGuiKey_GamepadFaceRight, 0x2000);
                 button(ImGuiKey_GamepadFaceDown, 0x4000); button(ImGuiKey_GamepadFaceLeft, 0x8000);
+                button(ImGuiKey_GamepadL3, 0x2); button(ImGuiKey_GamepadR3, 0x4);
+                button(ImGuiKey_GamepadL2, 0x100); button(ImGuiKey_GamepadR2, 0x200);
                 button(ImGuiKey_GamepadL1, 0x400); button(ImGuiKey_GamepadR1, 0x800);
                 auto axis = [&](ImGuiKey key, int value) { float f = std::clamp((value - 24) / 103.0f, 0.0f, 1.0f); io.AddKeyAnalogEvent(key, f > 0, f); };
                 axis(ImGuiKey_GamepadLStickLeft, -int(padX)); axis(ImGuiKey_GamepadLStickRight, padX);
@@ -400,23 +587,42 @@ namespace asi_overlay
                 hadMappedPad = padButtons || padX || padY;
             }
             auto scale = std::clamp(ImGui_ImplWin32_GetDpiScaleForHwnd(window), 1.0f, 3.0f);
-            scale = std::min(scale, std::max(0.65f, ImGui::GetIO().DisplaySize.y / 560.0f));
+            scale = std::clamp(std::max(scale, frameIO.DisplaySize.y / 900.0f), 0.75f,
+                std::max(0.75f, std::min(frameIO.DisplaySize.y / 615.0f, frameIO.DisplaySize.x / 1040.0f)));
             if (scale != uiScale || styleDark != dark)
             {
-                // ImGui's own look, compact: a developer menu
                 ImGui::GetStyle() = ImGuiStyle();
                 if (dark) ImGui::StyleColorsDark(); else ImGui::StyleColorsLight();
                 auto& style = ImGui::GetStyle();
-                style.WindowRounding = 4; style.FrameRounding = 2; style.ChildRounding = 2; style.PopupRounding = 2;
-                style.FramePadding = ImVec2(6, 2); style.ItemSpacing = ImVec2(8, 3); style.IndentSpacing = 14;
-                style.Colors[ImGuiCol_WindowBg].w = 0.96f;
-                style.Colors[ImGuiCol_PopupBg].w = 1.0f;
+                style.FramePadding = ImVec2(8, 8);
+                style.ItemSpacing = ImVec2(8, 3);
+                style.WindowBorderSize = 0;
+                style.ScrollbarSize = 6;
+                style.ScrollbarRounding = 0;
+                style.Colors[ImGuiCol_WindowBg] = dark ? ImVec4(0.023f, 0.032f, 0.043f, 0.88f) : ImVec4(0.95f, 0.96f, 0.97f, 0.91f);
+                style.Colors[ImGuiCol_MenuBarBg] = ImVec4(0, 0, 0, 0);
+                style.Colors[ImGuiCol_TextDisabled] = dark ? ImVec4(0.67f, 0.71f, 0.74f, 1) : ImVec4(0.28f, 0.32f, 0.35f, 1);
+                for (auto color : { ImGuiCol_Button, ImGuiCol_FrameBg, ImGuiCol_Header })
+                {
+                    auto ink = style.Colors[ImGuiCol_Text];
+                    ink.w = 0.08f;
+                    style.Colors[color] = ink;
+                    ink.w = 0.17f;
+                    style.Colors[color + 1] = ink;
+                    ink.w = 0.27f;
+                    style.Colors[color + 2] = ink;
+                }
+                style.Colors[ImGuiCol_TitleBgActive] = dark ? ImVec4(0.13f, 0.16f, 0.18f, 1) : ImVec4(0.81f, 0.84f, 0.87f, 1);
+                style.Colors[ImGuiCol_NavCursor] = style.Colors[ImGuiCol_TextDisabled];
+                style.Colors[ImGuiCol_PopupBg].w = 1;
                 style.ScaleAllSizes(scale);
                 style.FontScaleDpi = scale;
                 uiScale = scale; styleDark = dark;
             }
+            // Navigation can consume Back and dismiss a popup during NewFrame.
+            bool consumed = ImGui::GetCurrentContext()->OpenPopupStack.Size != 0 || ImGui::IsAnyItemActive();
             ImGui::NewFrame();
-            Draw();
+            Draw(consumed);
             ImGui::Render();
         }
 
@@ -444,15 +650,17 @@ namespace asi_overlay
         std::recursive_mutex mutex;
         MessageGate gate{ mutex };
         std::atomic<bool> open = false;
+        bool pageHotkeyConsumed = false;
+        bool ctrlMessage = false;
         std::atomic<bool> waitPadRelease = false;
         std::atomic<supporter::Status> supporterStatus = supporter::Status::Missing;
         bool hotkeyConsumed = false;
+        bool usingPad = false;
         bool firstFrame = false, legacyWheel = false, padCombo = false, hadMappedPad = false, styleDark = true, themeSet = false;
         uint16_t padButtons = 0;
         int8_t padX = 0, padY = 0;
         std::atomic<ULONGLONG> releaseUntil = 0;
-        float uiScale = 0, fittedScale = 0;
-        ImVec2 fittedDisplay{};
+        float uiScale = 0;
         RECT oldClip{};
         POINT oldCursor{};
         HWND oldCapture = nullptr;
@@ -465,20 +673,10 @@ namespace asi_overlay
         std::string selected;
         bool selectFirstOfPlugin = false, showIds = false, focusSearch = false, collapseAll = false, expandAll = false;
         char search[128] = {};
-        std::string status, hoverStatus;               // the status line: the focused or hovered item's text
-        struct Focused { int plugin = -1; const asi_settings::Setting* setting = nullptr; } focused;
+        std::string status, hoverStatus;               // the details pane: the focused or hovered item's text
         std::string presetName;
         bool openConfirmation = false;
         static constexpr ImGuiID KeyOwner = 0x46464F56; // the overlay's own pad buttons (X reset, LB/RB pages)
-
-        static bool WindowsUsesLight()
-        {
-            DWORD value = 0, size = sizeof(value);
-            return RegGetValueW(HKEY_CURRENT_USER, L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize", L"AppsUseLightTheme",
-                RRF_RT_REG_DWORD, nullptr, &value, &size) == ERROR_SUCCESS && value != 0;
-        }
-
-        // ---- Text
 
         const asi_settings::LoadedPlugin& Plugin(int i) const { return model.plugins[size_t(i)]; }
         std::string Name(int i) const { return Plugin(i).file.texts.Resolve(Plugin(i).file.description.name); }
@@ -516,7 +714,7 @@ namespace asi_overlay
             return prefix + asi_settings::text::Narrow(key);
         }
 
-        // ---- Status line: the hovered item's text, else the focused one's (pad and keyboard)
+        // ---- Details pane: the hovered item's text, else the focused one's (pad and keyboard)
 
         void Hint(const std::string& text)
         {
@@ -536,32 +734,21 @@ namespace asi_overlay
             auto preset = model.CurrentPreset(size_t(plugin));
             if (!preset) return;
             int matched = int(*preset);
-            static const char* names[] = { "Vanilla", "Recommended", "Enhanced" };
-            std::string current = matched >= 0 ? names[matched] : "";
-            ImGui::AlignTextToFramePadding();
-            ImGui::TextUnformatted("Preset");
-            Hint("Sets the options this preset covers, after listing the changes; others keep their values. Custom: the values match no preset.");
-            ImGui::SameLine(LabelWidth());
-            ImGui::SetNextItemWidth(ControlWidth());
-            if (ImGui::BeginCombo("##preset", current.empty() ? "Custom" : current.c_str()))
+            static const std::vector<std::string> names{ "Vanilla", "Recommended", "Enhanced" };
+            OverlayUI ui(LabelWidth() - ImGui::GetFontSize(), ControlWidth(), status, hoverStatus);
+            if (ui.Combo("Preset", matched, names, "Review changes before applying a preset. Custom means no preset matches.", "Custom"))
             {
-                for (int p = 0; p < 3; ++p)
-                {
-                    if (ImGui::Selectable(names[p], p == matched)) { pending = model.PresetChanges(p, plugin); presetName = names[p]; openConfirmation = true; }
-                    // Pad and keyboard navigation start on the current preset, not on the first row
-                    if (p == matched) ImGui::SetItemDefaultFocus();
-                }
-                ImGui::EndCombo();
+                pending = model.PresetChanges(matched, plugin);
+                presetName = names[matched];
+                openConfirmation = true;
             }
-            Hint("Sets the options this preset covers, after listing the changes; others keep their values. Custom: the values match no preset.");
-            ImGui::Separator();
         }
 
         void Confirmation()
         {
-            if (openConfirmation) { ImGui::OpenPopup("Apply preset?"); openConfirmation = false; }
-            ImGui::SetNextWindowSize(ImVec2(std::min(620.0f * uiScale, ImGui::GetIO().DisplaySize.x - 32), 0), ImGuiCond_Appearing);
-            if (!ImGui::BeginPopupModal("Apply preset?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
+            if (openConfirmation) { ImGui::OpenPopup("Apply changes?"); openConfirmation = false; }
+            ImGui::SetNextWindowSize(ImVec2(std::min(620.0f * uiScale, ImGui::GetIO().DisplaySize.x - 32), 0), ImGuiCond_Always);
+            if (!ImGui::BeginPopupModal("Apply changes?", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) return;
             ImGui::Text("%s: %zu change%s", presetName.c_str(), pending.size(), pending.size() == 1 ? "" : "s");
             if (!pending.empty())
             {
@@ -586,7 +773,7 @@ namespace asi_overlay
             else ImGui::TextDisabled("These values are already selected.");
             if (ImGui::Button("Apply")) { model.Apply(pending); pending.clear(); ImGui::CloseCurrentPopup(); }
             ImGui::SameLine();
-            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape)) { pending.clear(); ImGui::CloseCurrentPopup(); }
+            if (ImGui::Button("Cancel") || ImGui::IsKeyPressed(ImGuiKey_Escape) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight)) { pending.clear(); ImGui::CloseCurrentPopup(); }
             ImGui::SetItemDefaultFocus();
             ImGui::EndPopup();
         }
@@ -614,7 +801,7 @@ namespace asi_overlay
             bool restartPending = model.restartChanges.count(key) != 0;
             auto display = [&](const std::string& v) { return model.Display(size_t(index), s, v); };
 
-            // What the status line says for this row
+            // What the details pane says for this row
             std::string info = Text(index, s.description);
             if (hasValue && display(stored) != display(value))
                 info = "Saved: " + display(stored) + ", running: " + display(value) + " (the saved choice can't be used now). " + info;
@@ -622,56 +809,50 @@ namespace asi_overlay
             if (s.apply == "restart") info += restartPending ? "  [restart to apply]" : "  [after restart]";
             info += "  (" + s.id + ")";
 
+            if (hasValue) info += "\n\nDefault: " + display(asi_settings::detail::JsonToText(s.defaultValue));
+            if (fileOnly) info += "\nEdit in the settings file only.";
+            std::string tag = fileOnly ? "file" : !tierTag ? "" : s.compatibility ? "compat" : !s.InMenu() ? "adv" : "";
+            if (!tag.empty()) label += "   " + tag;
+            if (s.apply == "restart") label += restartPending ? "   R!" : "   R";
+            info = Text(index, s.label.empty() ? s.id : s.label) + "\n\n" + info;
+            if (showIds) label += "   " + s.id;
             ImGui::PushID(s.id.c_str());
             auto rowStart = ImGui::GetCursorScreenPos();
-            ImGui::AlignTextToFramePadding();
-            if (hidden) ImGui::TextDisabled("%s", label.c_str()); else ImGui::TextUnformatted(label.c_str());
-            Hint(info);
-            // Markers: ● not the default, R after a restart, a tag for file-only settings (and the tier in search results)
+            float f = ImGui::GetFontSize();
+            OverlayUI ui(LabelWidth() - f, ControlWidth(), status, hoverStatus);
             if (hasValue && !SettingsModel::IsDefault(s, stored))
             {
-                ImGui::SameLine(0, 4 * uiScale);
-                ImGui::TextColored(ImVec4(0.35f, 0.65f, 1, 1), "\xE2\x97\x8F");
-                Hint("Not the default (" + display(asi_settings::detail::JsonToText(s.defaultValue)) + ")");
+                float x = rowStart.x + ImGui::GetContentRegionAvail().x - f * 0.48f;
+                float y = rowStart.y + ImGui::GetFrameHeight() / 2;
+                float r = f * 0.25f;
+                ImGui::GetWindowDrawList()->AddQuadFilled(ImVec2(x - r, y), ImVec2(x, y - r), ImVec2(x + r, y), ImVec2(x, y + r), ImGui::GetColorU32(ImGuiCol_Text));
+                info += "   (modified)";
             }
-            if (s.apply == "restart")
-            {
-                ImGui::SameLine(0, 4 * uiScale);
-                if (restartPending) ImGui::TextColored(ImVec4(1, 0.6f, 0.2f, 1), "R"); else ImGui::TextDisabled("R");
-                Hint(restartPending ? "Restart the game to apply this change" : "Applies after a restart");
-            }
-            std::string tag = fileOnly ? "file" : !tierTag ? "" : s.compatibility ? "compat" : !s.InMenu() ? "adv" : "";
-            if (!tag.empty()) { ImGui::SameLine(0, 6 * uiScale); ImGui::TextDisabled("%s", tag.c_str()); if (fileOnly) Hint("Changed in the settings file only"); }
-            if (showIds) { ImGui::SameLine(0, 6 * uiScale); ImGui::TextDisabled("%s", s.id.c_str()); }
-
-            ImGui::SameLine(LabelWidth());
-            ImGui::SetNextItemWidth(ControlWidth());
             ImGui::BeginDisabled(!enabled);
             auto commit = [&](const std::string& v) { model.Set(size_t(index), s, v); };
             if (s.type == Type::Bool)
             {
-                int b = 0; asi_settings::detail::ParseBool(value, b); bool checked = b != 0;
-                if (ImGui::Checkbox("##value", &checked)) commit(checked ? "1" : "0");
+                int b = 0;
+                asi_settings::detail::ParseBool(stored, b);
+                bool checked = b != 0;
+                if (ui.Toggle(label.c_str(), checked, info.c_str())) commit(checked ? "1" : "0");
             }
             else if (s.type == Type::Choice || s.dynamic)
             {
                 auto choices = SettingsModel::Choices(p.api, s);
-                auto preview = display(stored);
-                if (display(stored) != display(value)) preview += " (running: " + display(value) + ")";
-                if (ImGui::BeginCombo("##value", preview.c_str()))
+                int current = -1;
+                std::vector<std::string> names;
+                for (auto& c : choices)
                 {
-                    for (auto& c : choices)
-                    {
-                        auto v = asi_settings::detail::JsonToText(c.value);
-                        auto text = c.label.empty() ? v : Text(index, c.label);
-                        if (ImGui::Selectable(text.c_str(), asi_settings::detail::JsonEquals(c.value, stored, !s.StringValued()))) commit(v);
-                    }
-                    if (choices.empty()) ImGui::TextDisabled("No value can be used now");
-                    ImGui::EndCombo();
+                    if (asi_settings::detail::JsonEquals(c.value, stored, !s.StringValued())) current = int(names.size());
+                    names.push_back(c.label.empty() ? asi_settings::detail::JsonToText(c.value) : Text(index, c.label));
                 }
+                if (ui.Combo(label.c_str(), current, names, info.c_str(), display(stored).c_str()))
+                    commit(asi_settings::detail::JsonToText(choices[current].value));
             }
             else if (s.type == Type::Int || s.type == Type::Float)
             {
+                ui.Label(label.c_str());
                 auto& edit = edits[key];
                 double number = std::strtod(edit.empty() ? value.c_str() : edit.c_str(), nullptr);
                 // Decimals: the description's, else as many as the step needs (1 -> "25", 0.05 -> "0.25"), else 2
@@ -681,9 +862,11 @@ namespace asi_overlay
                 for (char c : s.unit) { unit += c; if (c == '%') unit += '%'; }
                 auto format = (s.type == Type::Int ? std::string("%.0f") : "%." + std::to_string(decimals < 0 ? 2 : decimals) + "f") + (unit.empty() ? "" : " " + unit);
                 bool changed;
-                if (s.min && s.max) changed = ImGui::SliderScalar("##value", ImGuiDataType_Double, &number, &*s.min, &*s.max, format.c_str());
+                if (s.min && s.max) changed = ui.Track(ImGuiDataType_Double, number, *s.min, *s.max, format.c_str());
                 else changed = ImGui::DragScalar("##value", ImGuiDataType_Double, &number, float(s.step.value_or(s.type == Type::Int ? 1.0 : 0.01)), s.min ? &*s.min : nullptr, s.max ? &*s.max : nullptr, format.c_str());
-                if (changed)
+                int direction = OverlayUI::Direction();
+                if (direction) number += direction * s.step.value_or(s.type == Type::Int ? 1.0 : 0.01);
+                if (changed || direction)
                 {
                     if (s.step && *s.step > 0) number = s.min.value_or(0) + std::round((number - s.min.value_or(0)) / *s.step) * *s.step;
                     if (s.min) number = std::max(number, *s.min);
@@ -692,22 +875,24 @@ namespace asi_overlay
                     edit = asi_settings::text::FormatNumber(number);
                 }
                 // Saved when the edit ends, not once per drag frame
-                if (ImGui::IsItemDeactivatedAfterEdit() && !edit.empty()) { commit(edit); edit.clear(); }
+                if ((direction || ImGui::IsItemDeactivatedAfterEdit()) && !edit.empty()) { commit(edit); edit.clear(); }
                 else if (!ImGui::IsItemActive()) edit.clear();
+                ui.End(info.c_str(), changed);
             }
             else if (s.type == Type::Action)
             {
-                if (ImGui::Button("Run", ImVec2(ControlWidth(), 0)) && OVERLAY_HAS(p.api, Invoke))
+                if (ui.Button(label.c_str(), info.c_str()) && OVERLAY_HAS(p.api, Invoke))
                     if (p.api->Invoke(s.id.c_str()) < 0) model.message = label + ": refused.";
             }
             else if (s.type == Type::Info)
             {
-                ImGui::TextDisabled("%s", value.c_str());
+                ui.Value(label.c_str(), value, info.c_str());
             }
             else
             {
                 // Text-like values: kept as typed while editing, saved on Enter or when the field is left
                 if (!edits.count(key)) edits[key] = value;
+                ui.Label(label.c_str());
                 auto& edit = edits[key];
                 std::vector<char> buffer(4097, 0);
                 std::memcpy(buffer.data(), edit.data(), std::min(edit.size(), buffer.size() - 1));
@@ -715,17 +900,19 @@ namespace asi_overlay
                 edit = buffer.data();
                 if (enter || ImGui::IsItemDeactivatedAfterEdit()) { commit(edit); edits.erase(key); }
                 else if (!ImGui::IsItemActive()) edits.erase(key);
+                ui.End(info.c_str(), enter);
             }
             ImGui::EndDisabled();
             Hint(info);
             bool controlFocused = ImGui::IsItemFocused();
-            if (controlFocused) focused = { index, &s };
-            // Delete resets the focused setting (not while typing into it); the pad's X is handled in Draw
-            if (controlFocused && enabled && !ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_Delete, false)) Reset(index, s);
+
+            // Delete resets the focused setting (not while typing into it); X also resets
+            if (controlFocused && enabled && !ImGui::IsItemActive() && (ImGui::IsKeyPressed(ImGuiKey_Delete, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, ImGuiInputFlags_None, KeyOwner))) Reset(index, s);
 
             // The context menu: right-click anywhere on the row, or the pad's Y on its control (ImGui's own)
             ImVec2 rowEnd(ImGui::GetWindowPos().x + ImGui::GetWindowContentRegionMax().x, ImGui::GetItemRectMax().y);
             if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(rowStart, rowEnd) && ImGui::IsMouseReleased(ImGuiMouseButton_Right)) ImGui::OpenPopup("row");
+            if (controlFocused && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) ImGui::OpenPopup("row");
             if (ImGui::BeginPopupContextItem("row"))
             {
                 ImGui::TextDisabled("%s", s.id.c_str());
@@ -775,7 +962,7 @@ namespace asi_overlay
                 if (!group.title.empty())
                 {
                     if (collapseAll) ImGui::SetNextItemOpen(false); else if (expandAll) ImGui::SetNextItemOpen(true);
-                    openGroup = ImGui::CollapsingHeader((group.title + "  (" + std::to_string(count) + ")###" + group.title).c_str(), ImGuiTreeNodeFlags_DefaultOpen);
+                    openGroup = OverlayUI::Section((group.title + "  (" + std::to_string(count) + ")###" + group.title).c_str());
                 }
                 if (openGroup)
                 {
@@ -799,7 +986,7 @@ namespace asi_overlay
                 if (hits.empty()) continue;
                 found += hits.size();
                 ImGui::PushID(i);
-                if (ImGui::CollapsingHeader((Name(i) + "  (" + std::to_string(hits.size()) + ")").c_str(), ImGuiTreeNodeFlags_DefaultOpen))
+                if (OverlayUI::Section((Name(i) + "  (" + std::to_string(hits.size()) + ")").c_str()))
                 {
                     auto values = model.Snapshot(size_t(i));
                     for (auto s : hits) Row(i, *s, values, true);
@@ -825,7 +1012,7 @@ namespace asi_overlay
             __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
         }
 
-        void RunExtension(const Extension& e)
+        void RunExtension(const Extension& e, bool details = false)
         {
             ImGui::PushID(e.id);
             if (!e.error.empty())
@@ -833,7 +1020,7 @@ namespace asi_overlay
             else if (e.draw)
             {
                 OverlayUI ui(LabelWidth(), ControlWidth(), status, hoverStatus);
-                Call call{ &e.draw, &ui, {} };
+                Call call{ details ? &e.details : &e.draw, &ui, {} };
                 ImGuiErrorRecoveryState state;
                 ImGui::ErrorRecoveryStoreState(&state);
                 if (!Guarded(Invoke, &call)) call.error = "crashed";
@@ -843,87 +1030,95 @@ namespace asi_overlay
             ImGui::PopID();
         }
 
-        // ---- The tree: plugins and their pages in the hub's order, then the extension nodes (Debug, Tools, ...)
-
-        // Every page in tree order, for LB/RB
-        std::vector<std::string> PageKeys(const std::vector<Extension>& pages, const std::vector<std::string>& nodes) const
+        struct Tab
         {
-            std::vector<std::string> keys;
-            for (size_t i = 0; i < model.plugins.size(); ++i)
-            {
-                for (auto& page : layouts[i]) keys.push_back("p:" + model.plugins[i].file.id + ":" + page.id);
-                for (auto& e : pages) if (e.parent == model.plugins[i].file.id) keys.push_back("x:" + std::to_string(e.id));
-            }
-            for (auto& node : nodes) for (auto& e : pages) if (e.parent == node) keys.push_back("x:" + std::to_string(e.id));
-            return keys;
-        }
-
-        void Leaf(const std::string& key, const std::string& text, const std::string& hint = {})
+            std::string title, key;
+            int plugin = -1;
+            const PageView* page = nullptr;
+            const Extension* extension = nullptr;
+        };
+        struct Category
         {
-            bool isSelected = selected == key;
-            ImGui::PushID(key.c_str());
-            ImGui::Indent(ImGui::GetStyle().IndentSpacing * 0.5f);
-            if (ImGui::Selectable(text.c_str(), isSelected)) selected = key;
-            ImGui::Unindent(ImGui::GetStyle().IndentSpacing * 0.5f);
-            if (isSelected && firstFrame) ImGui::SetItemDefaultFocus();
-            ImGui::PopID();
-            Hint(hint);
-        }
+            std::string title;
+            std::vector<Tab> tabs;
+        };
 
-        void Tree(const std::vector<Extension>& pages, const std::vector<std::string>& nodes)
+        std::vector<Category> Categories(const std::vector<Extension>& pages) const
         {
+            std::vector<Category> result;
+            std::map<std::string, size_t> byId;
             for (int i = 0; i < int(model.plugins.size()); ++i)
             {
                 auto& id = Plugin(i).file.id;
-                ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-                if (ImGui::TreeNodeEx(id.c_str(), ImGuiTreeNodeFlags_SpanAvailWidth, "%s", Name(i).c_str()))
-                {
-                    for (auto& page : layouts[size_t(i)])
-                        Leaf("p:" + id + ":" + page.id, page.title + "  (" + std::to_string(page.Count()) + ")",
-                            page.tier == Tier::Advanced ? "Settings that aren't in the game's menu: editor and file-only ones, by section of the file." :
-                            page.tier == Tier::Compatibility ? "Workarounds for problem setups, by section of the file." : "");
-                    for (auto& e : pages) if (e.parent == id) Leaf("x:" + std::to_string(e.id), e.title);
-                    ImGui::TreePop();
-                }
+                byId[id] = result.size();
+                result.push_back({ Name(i), {} });
+                for (auto& page : layouts[i])
+                    result.back().tabs.push_back({ page.title, "p:" + id + ":" + page.id, i, &page });
             }
-            for (auto& node : nodes)
+            for (auto& e : pages)
             {
-                ImGui::SetNextItemOpen(true, ImGuiCond_Once);
-                if (ImGui::TreeNodeEx(("node:" + node).c_str(), ImGuiTreeNodeFlags_SpanAvailWidth, "%s", node.c_str()))
-                {
-                    for (auto& e : pages) if (e.parent == node) Leaf("x:" + std::to_string(e.id), e.title);
-                    ImGui::TreePop();
-                }
+                auto [it, added] = byId.emplace(e.parent, result.size());
+                if (added) result.push_back({ e.parent, {} });
+                result[it->second].tabs.push_back({ e.title, "x:" + std::to_string(e.id), -1, nullptr, &e });
             }
+            std::erase_if(result, [](auto& c) { return c.tabs.empty(); });
+            return result;
         }
 
-        void Content(const std::vector<Extension>& pages)
+        // A sliding range keeps the active tab visible even with many plugins or long translations.
+        template<typename T>
+        int Strip(const std::vector<T>& tabs, int active, int step, const char* left, const char* right, bool primary)
         {
-            if (search[0]) { Results(); return; }
-            if (selected.rfind("x:", 0) == 0)
+            ImGui::PushID(primary ? "categories" : "pages");
+            int count = int(tabs.size());
+            float f = ImGui::GetFontSize();
+            float width = ImGui::GetContentRegionAvail().x;
+            float edge = 3.5f * f;
+            float height = ImGui::GetFrameHeight();
+            int visible = std::clamp(int((width - edge * 2) / (f * 11)), 1, count);
+            int first = std::clamp(active - visible / 2, 0, count - visible);
+            float slot = (width - edge * 2) / visible;
+            auto draw = ImGui::GetWindowDrawList();
+            auto origin = ImGui::GetCursorScreenPos();
+            if (ImGui::Button(left, ImVec2(edge, height))) step = -1;
+            for (int i = first; i < first + visible; ++i)
             {
-                int id = std::atoi(selected.c_str() + 2);
-                for (auto& e : pages) if (e.id == id) { RunExtension(e); return; }
-            }
-            for (int i = 0; i < int(model.plugins.size()); ++i)
-            {
-                auto prefix = "p:" + Plugin(i).file.id + ":";
-                if (selected.rfind(prefix, 0) != 0) continue;
-                auto pageId = selected.substr(prefix.size());
-                for (auto& page : layouts[size_t(i)])
+                ImGui::SameLine(0, 0);
+                ImGui::PushID(i);
+                auto p = ImGui::GetCursorScreenPos();
+                ImVec2 end(p.x + slot, p.y + height);
+                bool hit = ImGui::InvisibleButton("tab", ImVec2(slot, height));
+                bool hover = ImGui::IsItemHovered();
+                if (hit) active = i;
+                if (i == active || hover)
                 {
-                    if (page.id != pageId) continue;
-                    PresetRow(i);
-                    Page(i, page);
-                    return;
+                    auto clear = ImGui::GetColorU32(ImGuiCol_Text, 0);
+                    auto glow = ImGui::GetColorU32(ImGuiCol_Text, 0.16f);
+                    draw->AddRectFilledMultiColor(p, end, clear, clear, glow, glow);
+                    draw->AddLine(ImVec2(p.x, end.y), end, ImGui::GetColorU32(ImGuiCol_Text), f * 0.11f);
                 }
+                draw->AddLine(ImVec2(p.x, p.y + 4), ImVec2(p.x, end.y - 4), ImGui::GetColorU32(ImGuiCol_Text, 0.24f));
+                ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(i == active || hover ? ImGuiCol_Text : ImGuiCol_TextDisabled));
+                auto text = tabs[i].title.c_str();
+                ImGui::RenderTextClipped(ImVec2(p.x + 5, p.y), ImVec2(end.x - 5, end.y), text, nullptr, nullptr, ImVec2(0.5f, 0.5f));
+                if (hover && ImGui::CalcTextSize(text).x > slot - 10) ImGui::SetTooltip("%s", text);
+                ImGui::PopStyleColor();
+                ImGui::PopID();
             }
-            ImGui::TextDisabled("%s", model.plugins.empty() ? "No plugin with settings was found." : "Choose a page on the left.");
+            ImGui::SameLine(0, 0);
+            if (ImGui::Button(right, ImVec2(edge, height))) step = 1;
+            draw->AddLine(ImVec2(origin.x, origin.y + height), ImVec2(origin.x + width, origin.y + height), ImGui::GetColorU32(ImGuiCol_Text, 0.27f));
+            ImGui::PopID();
+            return (active + count + step) % count;
         }
 
-        void MenuBar()
+        void MenuBar(float margin, float width, float f)
         {
             if (!ImGui::BeginMenuBar()) return;
+            ImGui::PushFont(nullptr, 23.0f);
+            ImGui::TextUnformatted("O P T I O N S");
+            ImGui::PopFont();
+            ImGui::Dummy(ImVec2(ImGui::GetFontSize(), 1));
             if (ImGui::BeginMenu("View"))
             {
                 ImGui::MenuItem("Show ids", nullptr, &showIds);
@@ -944,6 +1139,15 @@ namespace asi_overlay
                 for (auto& m : menus) if (m.title == name) RunExtension(m);
                 ImGui::EndMenu();
             }
+            ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(), width - f * 18 + margin));
+            ImGui::SetNextItemWidth(f * 18);
+            if (focusSearch)
+            {
+                ImGui::SetWindowFocus();
+                ImGui::ActivateItemByID(ImGui::GetID("##search"));
+                focusSearch = false;
+            }
+            ImGui::InputTextWithHint("##search", "Search name or id (Ctrl+F)", search, sizeof(search), ImGuiInputTextFlags_EscapeClearsAll);
             ImGui::EndMenuBar();
         }
 
@@ -985,84 +1189,186 @@ namespace asi_overlay
             if (!keepOpen) SetOpen(false);
         }
 
-        void Draw()
+        static float HintWidth(const char* key, const char* text)
+        {
+            float f = ImGui::GetFontSize();
+            return std::max(f * 1.15f, ImGui::CalcTextSize(key).x + f * 0.45f) + ImGui::CalcTextSize(text).x + f * 0.5f;
+        }
+
+        static bool FooterHint(const char* key, const char* text, bool button)
+        {
+            ImGui::PushID(text);
+            auto pos = ImGui::GetCursorScreenPos();
+            float f = ImGui::GetFontSize();
+            float height = ImGui::GetFrameHeight();
+            float width = HintWidth(key, text);
+            float cap = width - ImGui::CalcTextSize(text).x - f * 0.5f;
+            bool pressed = false;
+            if (button) pressed = ImGui::InvisibleButton(key, ImVec2(width, height), ImGuiButtonFlags_EnableNav);
+            else ImGui::Dummy(ImVec2(width, height));
+            auto draw = ImGui::GetWindowDrawList();
+            float y = pos.y + (height - f) * 0.5f;
+            auto ink = ImGui::GetColorU32(ImGuiCol_Text, button && ImGui::IsItemHovered() ? 1.0f : 0.82f);
+            draw->AddRectFilled(ImVec2(pos.x, y - f * 0.08f), ImVec2(pos.x + cap, y + f * 1.08f), ink, 1);
+            draw->AddText(ImVec2(pos.x + (cap - ImGui::CalcTextSize(key).x) / 2, y), ImGui::GetColorU32(ImGuiCol_WindowBg), key);
+            draw->AddText(ImVec2(pos.x + cap + f * 0.5f, y), ink, text);
+            ImGui::PopID();
+            return pressed;
+        }
+
+        void Draw(bool consumed)
         {
             if (!open) return;
             ClipCursor(nullptr);
-            if (supporterStatus != supporter::Status::Valid) { SupporterPanel(); return; }
+            if (supporterStatus != supporter::Status::Valid)
+            {
+                ImGui::GetBackgroundDrawList()->AddRectFilled(ImVec2(0, 0), ImGui::GetIO().DisplaySize, IM_COL32(0, 3, 7, 160));
+                SupporterPanel();
+                return;
+            }
             auto& io = ImGui::GetIO();
             auto display = io.DisplaySize;
-            // Re-fit after a resolution/window size change; otherwise keep the user's placement
-            auto fit = display.x != fittedDisplay.x || display.y != fittedDisplay.y || uiScale != fittedScale ? ImGuiCond_Always : ImGuiCond_Appearing;
-            fittedDisplay = display; fittedScale = uiScale;
-            ImGui::SetNextWindowSize(ImVec2(std::min(980.0f * uiScale, display.x - 32), std::min(640.0f * uiScale, display.y - 32)), fit);
-            ImGui::SetNextWindowPos(ImVec2(display.x / 2, display.y / 2), fit, ImVec2(0.5f, 0.5f));
-            bool keepOpen = true;
-            ImGui::Begin((Title() + "###FusionFixOverlay").c_str(), &keepOpen, ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_MenuBar);
-            if (firstFrame) ImGui::SetWindowFocus();
-
-            // The overlay's own pad buttons: X resets (instead of ImGui's menu toggle), LB/RB change pages
-            for (auto k : { ImGuiKey_GamepadFaceLeft, ImGuiKey_GamepadL1, ImGuiKey_GamepadR1 }) ImGui::SetKeyOwner(k, KeyOwner);
-            auto pages = Registry().List(Extension::Kind::Page);
-            std::vector<std::string> pluginIds;
-            for (auto& p : model.plugins) pluginIds.push_back(p.file.id);
-            auto nodes = Registry().Nodes(pluginIds);
-            auto keys = PageKeys(pages, nodes);
-            if (selectFirstOfPlugin)
-            {
-                for (auto& k : keys) if (k.rfind(selected, 0) == 0) { selected = k; break; }
-                selectFirstOfPlugin = false;
-            }
-            if (std::find(keys.begin(), keys.end(), selected) == keys.end()) selected = keys.empty() ? std::string() : keys.front();
-            if (!keys.empty() && !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId))
-            {
-                int step = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, ImGuiInputFlags_Repeat, KeyOwner) || (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_PageDown))) -
-                           int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, ImGuiInputFlags_Repeat, KeyOwner) || (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_PageUp)));
-                if (step)
-                {
-                    auto at = std::find(keys.begin(), keys.end(), selected) - keys.begin();
-                    selected = keys[size_t((at + step + ptrdiff_t(keys.size())) % ptrdiff_t(keys.size()))];
-                }
-            }
-            if (focused.setting && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceLeft, ImGuiInputFlags_None, KeyOwner)) Reset(focused.plugin, *focused.setting);
+            if (display.x < 1 || display.y < 1) return;
+            float f = ImGui::GetFontSize();
+            float margin = std::max(display.x * 0.035f, (display.x - 104 * f) / 2);
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(margin, f * 0.5f));
+            ImGui::SetNextWindowSize(display);
+            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            ImGui::Begin("###FusionFixOverlay", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
+                ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
+            ImGui::PopStyleVar();
+            auto& g = *ImGui::GetCurrentContext();
+            if (io.MouseDelta.x || io.MouseDelta.y || ImGui::IsMouseClicked(0)) usingPad = false;
+            for (auto& event : g.InputEventsTrail)
+                if (event.Type == ImGuiInputEventType_Key && event.Key.Down)
+                    usingPad = ImGui::IsGamepadKey(event.Key.Key);
+            bool pad = usingPad;
+            bool free = !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
+            bool back = !consumed && free && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false));
+            bool close = back && !search[0];
+            if (back) search[0] = 0;
+            for (auto k : { ImGuiKey_GamepadFaceLeft, ImGuiKey_GamepadL1, ImGuiKey_GamepadR1 })
+                ImGui::SetKeyOwner(k, KeyOwner);
             if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F)) focusSearch = true;
-            focused = {};
-            status.clear(); hoverStatus.clear();
-
-            MenuBar();
-            float footer = ImGui::GetFrameHeightWithSpacing() + ImGui::GetStyle().ItemSpacing.y;
-            // Left: search and the tree
-            ImGui::BeginChild("tree", ImVec2(230 * uiScale, -footer), ImGuiChildFlags_Borders | ImGuiChildFlags_NavFlattened);
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            if (focusSearch) { ImGui::SetKeyboardFocusHere(); focusSearch = false; }
-            ImGui::InputTextWithHint("##search", "Search name or id (Ctrl+F)", search, sizeof(search));
-            Hint("Filters the settings of all plugins by name or id.");
-            ImGui::Separator();
-            Tree(pages, nodes);
+            status.clear();
+            hoverStatus.clear();
+            float width = ImGui::GetContentRegionAvail().x;
+            MenuBar(margin, width, f);
+            auto pages = Registry().List(Extension::Kind::Page);
+            auto categories = Categories(pages);
+            const Tab* tab = nullptr;
+            auto old = selected;
+            if (!categories.empty())
+            {
+                int category = 0, page = 0;
+                for (int i = 0; i < int(categories.size()); ++i)
+                {
+                    auto& tabs = categories[i].tabs;
+                    for (int j = 0; j < int(tabs.size()); ++j)
+                    {
+                        if (tabs[j].key == selected || (selectFirstOfPlugin && tabs[j].key.starts_with(selected)))
+                        {
+                            category = i;
+                            page = j;
+                            selectFirstOfPlugin = false;
+                        }
+                    }
+                }
+                selectFirstOfPlugin = false;
+                int step = 0, sub = 0;
+                if (free && !io.WantTextInput)
+                {
+                    step = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, ImGuiInputFlags_Repeat, KeyOwner) || ImGui::IsKeyPressed(ImGuiKey_E))
+                         - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, ImGuiInputFlags_Repeat, KeyOwner) || ImGui::IsKeyPressed(ImGuiKey_Q));
+                    sub = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR2) || ImGui::IsKeyPressed(ImGuiKey_GamepadR3) || ImGui::IsKeyPressed(ImGuiKey_PageDown))
+                        - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL2) || ImGui::IsKeyPressed(ImGuiKey_GamepadL3) || ImGui::IsKeyPressed(ImGuiKey_PageUp));
+                }
+                int next = Strip(categories, category, step, pad ? "LB" : "Q", pad ? "RB" : "E", true);
+                if (category != next) page = 0;
+                auto& tabs = categories[next].tabs;
+                if (tabs.size() > 1)
+                    page = Strip(tabs, page, sub, pad ? "L3" : "PgUp", pad ? "R3" : "PgDn", false);
+                tab = &tabs[page];
+                selected = tab->key;
+                if (selected != old) search[0] = 0;
+            }
+            if (search[0]) tab = nullptr;
+            ImGui::Dummy(ImVec2(0, display.y * 0.025f));
+            float height = std::max(f * 3, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - f);
+            bool wide = tab && tab->extension && tab->extension->fullWidth;
+            ImGui::PushID(search[0] ? "results" : selected.c_str());
+            ImGui::BeginChild("page", ImVec2(wide ? width : width * 0.57f, height), ImGuiChildFlags_NavFlattened);
+            if ((firstFrame || old != selected) && !search[0])
+            {
+                ImGui::SetScrollY(0);
+                ImGui::SetWindowFocus();
+                ImGui::SetNavCursorVisible(true);
+                ImGui::SetKeyboardFocusHere();
+            }
+            if (search[0]) Results();
+            else if (!tab) ImGui::TextDisabled("No plugin with settings was found.");
+            else if (tab->extension) RunExtension(*tab->extension);
+            else
+            {
+                PresetRow(tab->plugin);
+                Page(tab->plugin, *tab->page);
+            }
+            if (!model.message.empty()) ImGui::TextWrapped("%s", model.message.c_str());
             ImGui::EndChild();
-            ImGui::SameLine();
-            // Right: the page
-            ImGui::BeginChild("page", ImVec2(0, -footer), ImGuiChildFlags_NavFlattened);
-            Content(pages);
-            if (!model.message.empty()) ImGui::TextColored(ImVec4(1, 0.45f, 0.35f, 1), "%s", model.message.c_str());
-            Confirmation();
-            ImGui::EndChild();
+            if (!wide)
+            {
+                ImGui::SameLine(0, width * 0.035f);
+                ImGui::BeginChild("details", ImVec2(width * 0.395f, height), ImGuiChildFlags_NavFlattened);
+                auto& line = hoverStatus.empty() ? status : hoverStatus;
+                if (tab) ImGui::TextDisabled("%s", tab->title.c_str());
+                ImGui::Separator();
+                ImGui::Spacing();
+                ImGui::PushTextWrapPos();
+                ImGui::TextUnformatted(line.c_str());
+                ImGui::PopTextWrapPos();
+                if (tab && tab->extension && tab->extension->details) RunExtension(*tab->extension, true);
+                ImGui::EndChild();
+            }
+            ImGui::PopID();
             collapseAll = expandAll = false;
-
-            // Footer: the hovered or focused item's text, the keys
             ImGui::Separator();
-            auto keysText = KeyName() + " / Back+Start close   LB/RB page   Y menu   X/Del reset";
-            float keysWidth = ImGui::CalcTextSize(keysText.c_str()).x;
-            auto line = hoverStatus.empty() ? status : hoverStatus;
-            auto start = ImGui::GetCursorScreenPos();
-            ImGui::PushClipRect(start, ImVec2(start.x + std::max(0.0f, ImGui::GetContentRegionAvail().x - keysWidth - 16 * uiScale), start.y + ImGui::GetFrameHeight()), true);
-            ImGui::TextUnformatted(line.c_str());
-            ImGui::PopClipRect();
-            ImGui::SameLine(std::max(ImGui::GetCursorPosX(), ImGui::GetWindowContentRegionMax().x - keysWidth));
-            ImGui::TextDisabled("%s", keysText.c_str());
+            const char* resetKey = pad ? "X" : "Del";
+            const char* confirmKey = pad ? "A" : "Enter";
+            const char* backKey = pad ? "B" : "Esc";
+            float footer = HintWidth("F6", "Reset all") + HintWidth("F7", "Reset page") + HintWidth(resetKey, "Reset")
+                + HintWidth(confirmKey, "Confirm") + HintWidth(backKey, "Back") + 4 * f;
+            if (pad) footer += HintWidth("Y", "Menu") + f;
+            ImGui::SetCursorPosX(margin + std::max(0.0f, (width - footer) / 2));
+            bool all = FooterHint("F6", "Reset all", true) || (free && ImGui::IsKeyPressed(ImGuiKey_F6, false));
+            ImGui::SameLine(0, f);
+            ImGui::BeginDisabled(!tab || !tab->page);
+            bool reset = FooterHint("F7", "Reset page", true) || (free && ImGui::IsKeyPressed(ImGuiKey_F7, false));
+            ImGui::EndDisabled();
+            if (all || (reset && tab && tab->page))
+            {
+                pending = all ? model.ResetChanges() : model.ResetChanges(tab->plugin, tab->page);
+                presetName = all ? "Reset all settings" : "Reset " + tab->title;
+                openConfirmation = true;
+            }
+            ImGui::SameLine(0, f);
+            FooterHint(resetKey, "Reset", false);
+            if (pad)
+            {
+                ImGui::SameLine(0, f);
+                FooterHint("Y", "Menu", false);
+            }
+            ImGui::SameLine(0, f);
+            FooterHint(confirmKey, "Confirm", false);
+            ImGui::SameLine(0, f);
+            if (FooterHint(backKey, "Back", true))
+            {
+                if (search[0]) search[0] = 0;
+                else close = true;
+            }
+            Confirmation();
             ImGui::End();
             firstFrame = false;
-            if (!keepOpen) SetOpen(false);
+            if (close) SetOpen(false);
         }
     };
 }

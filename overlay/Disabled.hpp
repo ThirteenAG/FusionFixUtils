@@ -22,7 +22,7 @@ namespace asi_overlay
         bool SliderInt(const char*, int&, int, int, const char* = nullptr, const char* = nullptr) { return false; }
         template<typename Items>
         bool Combo(const char*, int&, const Items&, const char* = nullptr) { return false; }
-        bool Button(const char*, const char* = nullptr) { return false; }
+        bool Button(const char*, const char* = nullptr, const char* = nullptr) { return false; }
         void Value(const char*, const std::string&, const char* = nullptr) {}
         void Text(const char*, ...) {}
         bool Section(const char*) { return false; }
@@ -40,6 +40,8 @@ namespace asi_overlay
         static constexpr HMODULE host = nullptr;
         int hotkey = 0;
         bool hotkeyCtrl = true;
+        int pageHotkey = 0;
+        int pageHotkeyTarget = -1;
         std::string fallbackLanguage;
         bool dark = true;
 
@@ -50,9 +52,11 @@ namespace asi_overlay
         constexpr bool BlocksInput() const { return false; }
         void SetTheme(bool) {}
         void SelectPlugin(std::string_view, std::string_view = {}) {}
+        void SelectPage(int) {}
         void SetOpen(bool) {}
 
         template<typename... Args> static int AddPage(Args&&...) { return 0; }
+        template<typename... Args> static int AddFullPage(Args&&...) { return 0; }
         template<typename... Args> static int AddRows(Args&&...) { return 0; }
         template<typename... Args> static int AddMenu(Args&&...) { return 0; }
         static bool Remove(int) { return false; }

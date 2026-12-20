@@ -57,6 +57,15 @@ TEST_CASE("overlay: settings model")
     CHECK(values["MAIN.Menu"] == "1" && values["MAIN.Editor"] == "1" && values["MAIN.File"] == "1" && values["MAIN.Compatibility"] == "1");
     CHECK(model.restartChanges.count("test:MAIN.Menu"));
     CHECK(model.message.find("Cannot be used now") != std::string::npos);
+    auto reset = model.ResetChanges();
+    REQUIRE(reset.size() == 3);
+    CHECK(reset[0].id == "MAIN.Menu" && reset[0].restart && reset[0].after == "0");
+    CHECK(reset[1].id == "MAIN.Editor" && reset[2].id == "MAIN.Compatibility");
+    auto layout = model.Layout(0);
+    REQUIRE(!layout.empty());
+    auto pageReset = model.ResetChanges(0, &layout.back());
+    CHECK(pageReset.size() == 1 && pageReset[0].id == "MAIN.Compatibility");
+    CHECK(writes.size() == 4);
     auto& description = model.plugins[0].file.description;
     CHECK(asi_overlay::SettingsModel::Hidden(&api, *description.Find("MAIN.Hidden")));
     auto snapshot = model.Snapshot(0);
@@ -171,6 +180,11 @@ TEST_CASE("overlay: extensions")
     CHECK(registry.Nodes({ "layout" }).size() == 2);
     registry.Remove(tools);
     CHECK(registry.Nodes({ "layout" }).size() == 1);
+    registry.AddPage("Debug", "Details", draw, 1, draw);
+    registry.AddPage("Shaders", "Source", draw, 2, {}, true);
+    pages = registry.List(asi_overlay::Extension::Kind::Page);
+    REQUIRE(pages.size() == 4);
+    CHECK(bool(pages[2].details) && !pages[2].fullWidth && pages[3].fullWidth);
     CHECK(calls == 0); // the registry never draws
 }
 

@@ -288,6 +288,8 @@ namespace asi_overlay
             if (result == ASI_SETTINGS_OK)
             {
                 message.clear();
+                // Refresh the saved choice on the next frame, including consecutive arrow presses.
+                if (index < files.size()) files[index].checked = 0;
                 if (s.apply == "restart") restartChanges.insert(plugins[index].file.id + ":" + s.id);
                 return true;
             }
@@ -341,6 +343,35 @@ namespace asi_overlay
                     changes.push_back({ i, s.id, p.file.texts.Resolve(s.label), before, after, p.file.texts.Resolve(s.description), s.apply == "restart",
                         beforeText, Display(i, s, after) });
                 }
+            }
+            return changes;
+        }
+
+        std::vector<Change> ResetChanges(int plugin = -1, const PageView* page = nullptr) const
+        {
+            std::vector<Change> changes;
+            for (size_t i = 0; i < plugins.size(); ++i)
+            {
+                if (plugin >= 0 && i != size_t(plugin)) continue;
+                auto& p = plugins[i];
+                auto values = Snapshot(i);
+                auto add = [&](const asi_settings::Setting& s)
+                {
+                    if (!s.HasValue() || s.visibility == "file" || Hidden(p.api, s) ||
+                        !Condition(s.visibleIf, values) || !Condition(s.enabledIf, values)) return;
+                    std::string before, running;
+                    if (!Read(p.api, s.id, running) || !Stored(i, s, before) || IsDefault(s, before)) return;
+                    auto after = asi_settings::detail::JsonToText(s.defaultValue);
+                    auto from = Display(i, s, before);
+                    if (from != Display(i, s, running)) from += " (running: " + Display(i, s, running) + ")";
+                    changes.push_back({ i, s.id, p.file.texts.Resolve(s.label), before, after,
+                        p.file.texts.Resolve(s.description), s.apply == "restart", from, Display(i, s, after) });
+                };
+                if (page)
+                {
+                    for (auto& group : page->groups) for (auto setting : group.settings) add(*setting);
+                }
+                else for (auto& setting : p.file.description.settings) add(setting);
             }
             return changes;
         }
