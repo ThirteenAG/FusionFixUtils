@@ -141,9 +141,9 @@ in them is an empty inline function.
 - Camera updates may run on several worker threads at once (Resident Evil 5 does): fly only the view that is shown
   (the first viewport's camera) and keep any per-update state free of races.
 
-## Shaders (D3D8, D3D9, D3D10 and D3D11)
+## Shaders (D3D8 and D3D9)
 
-For D3D8 and D3D9 builds with `ASI_OVERLAY`, include the appropriate device SDK header, then
+In a build with `ASI_OVERLAY`, include the appropriate device SDK header, then
 `overlay/shaders/Page.hpp`. Attach immediately after successful device creation, before giving the device
 to the game. Use one of these calls in the corresponding renderer translation unit.
 
@@ -163,45 +163,14 @@ or `asi_overlay::shaders::Capture<IDirect3DDevice8, DWORD, DWORD>::Detach(device
 to drop replacements and their references to the device.
 With no `ASI_OVERLAY` the headers are empty, so guard the include and attachment calls.
 
-For D3D11 include `overlay/shaders/Device11.hpp`. Attach at successful creation and before drawing
-the overlay on each real Present. Skip `DXGI_PRESENT_TEST`. Keep the scope around the overlay draw so its
-own shader creations stay out of the editor.
-
-```cpp
-#ifdef ASI_OVERLAY
-asi_overlay::shaders::Attach11(device11); // or Attach11(swapChain) at creation
-#endif
-
-// In the existing Present callback
-#ifdef ASI_OVERLAY
-asi_overlay::shaders::Attach11(swapChain, true);
-asi_overlay::shaders::OverlayPass pass;
-#endif
-overlay.Present(swapChain, module);
-```
-
-For D3D10 include `overlay/shaders/Device10.hpp`, call `Attach10(device10)` at creation and
-`Attach10(device10, true)` at Present in the same namespace. Both DXBC backends retain devices and
-unique shader objects. Before destroying a device, stop recording and call `Capture10::Detach(device10)`
-or `Capture11::Detach(device11)`. The method hooks require a process-lifetime host.
-
 Open **Debug → Shaders**. Creation order, profile and CRC32 identify each entry. Draw counts cover the
 last completed frame and start when the page first opens. Filter by part of the hash or **Used this frame**.
-On D3D8 and D3D9, select an entry for its assembly and sampled values of literal float registers.
+Select an entry for its assembly and the last sampled values of explicitly addressed float registers.
 Relative indexing and constants defined inside the program cannot be resolved from device registers alone.
 **Hide draws** skips draws with that shader until unchecked or reverted.
 
-On D3D8 and D3D9, edit assembly in place. D3D9 also accepts **HLSL** for shader models 2 and 3.
-D3D10 and D3D11 show read-only **Original disassembly** and accept HLSL edits. Write a `main`
-function for the displayed profile, preserving the stage interface and resource bindings.
-**Constant buffers** shows reflected slots, names, byte offsets and sizes from the original shader.
-Stripped bytecode can lack this metadata. The page does not read live buffer contents.
-
-D3D10 tracks vertex, geometry and pixel shaders. D3D11 also tracks hull, domain and compute shaders.
-Compute counts are dispatches. Deferred draws count once per command-list execution, including replays.
-Editing or hiding affects new recordings. Finished lists keep the programs recorded into them.
-
-**Apply** compiles and redirects bindings. A failed edit leaves the previous program
+Edit assembly in place, or select **HLSL** for shader models 2 and 3 and write a `main` function targeting
+the displayed profile. **Apply** compiles and redirects bindings. A failed edit leaves the previous program
 in place. **Revert** restores the original and clears the hide flag. It leaves files on disk.
 **Save** writes the editor text to `FusionFixShaders/<CRC32>.asm` or `.hlsl` beside the game executable.
 **Load** reads it into the editor. The newest file wins, with HLSL first on a timestamp tie.
