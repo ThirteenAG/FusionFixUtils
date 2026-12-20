@@ -286,9 +286,6 @@ namespace asi_overlay
         HMODULE host = nullptr;
         int hotkey = VK_F10;
         bool hotkeyCtrl = true;     // the hotkey toggles only with Ctrl held
-        // A second Ctrl hotkey that opens the overlay on one extension page (the debug menu's Ctrl+M), 0 for none
-        int pageHotkey = 0;
-        int pageHotkeyTarget = -1;
         std::string fallbackLanguage = "en";
         bool dark = true;
         // The overlay is a Supporter feature (Supporter.hpp): the token FusionFixHub keeps, checked at each open.
@@ -465,20 +462,8 @@ namespace asi_overlay
                 result = 0;
                 return true;
             }
-            if (pageHotkey && (msg == WM_KEYDOWN || msg == WM_SYSKEYDOWN) && wp == WPARAM(pageHotkey) && !(lp & (1LL << 30)) && ctrl)
-            {
-                // Closes the overlay when it already shows that page, else opens it there
-                bool shown = open && selected == "x:" + std::to_string(pageHotkeyTarget);
-                SetOpen(!shown);
-                if (!shown)
-                    SelectPage(pageHotkeyTarget);
-                pageHotkeyConsumed = true;
-                result = 0;
-                return true;
-            }
             // The hotkey's key up is swallowed only after its key down toggled the overlay
-            bool hotkeyUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP) && ((wp == WPARAM(hotkey) && std::exchange(hotkeyConsumed, false)) ||
-                (pageHotkey && wp == WPARAM(pageHotkey) && std::exchange(pageHotkeyConsumed, false)));
+            bool hotkeyUp = (msg == WM_KEYUP || msg == WM_SYSKEYUP) && wp == WPARAM(hotkey) && std::exchange(hotkeyConsumed, false);
             if (msg == WM_KILLFOCUS || (msg == WM_ACTIVATEAPP && !wp)) SetOpen(false);
             if (!open)
             {
@@ -650,7 +635,6 @@ namespace asi_overlay
         std::recursive_mutex mutex;
         MessageGate gate{ mutex };
         std::atomic<bool> open = false;
-        bool pageHotkeyConsumed = false;
         bool ctrlMessage = false;
         std::atomic<bool> waitPadRelease = false;
         std::atomic<supporter::Status> supporterStatus = supporter::Status::Missing;

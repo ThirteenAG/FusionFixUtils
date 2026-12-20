@@ -1,7 +1,7 @@
 #pragma once
 // The debug menu's common page in the overlay: free camera, time of day, weather, teleport and game speed, each shown
 // only when the fix provided it (Debug.hpp). Include after the overlay's renderer header (OverlayD3D9.hpp, ...) and
-// call asi_debug::AddMenuPage(&overlay) once at init (Ctrl+M then opens the overlay on it). Without ASI_OVERLAY it does nothing.
+// call asi_debug::AddMenuPage() once at init; it is a page of the overlay (Ctrl+F10). Without ASI_OVERLAY it does nothing.
 #include <cstdio>
 #include "Overlay.hpp"
 #include "Debug.hpp"
@@ -88,18 +88,11 @@ namespace asi_debug
         }
     }
 
-    // With the host's overlay, Ctrl+M opens it on this page
-    inline int AddMenuPage(asi_overlay::Overlay* overlay = nullptr)
+    inline int AddMenuPage()
     {
-        int id = asi_overlay::Overlay::AddPage("Debug", "Debug menu", DrawMenu, -100);
-        if (overlay)
-        {
-            overlay->pageHotkey = 'M';
-            overlay->pageHotkeyTarget = id;
-        }
-        return id;
+        return asi_overlay::Overlay::AddPage("Debug", "Debug menu", DrawMenu, -100);
     }
 #else
-    template<typename T = void> inline int AddMenuPage(T* = nullptr) { return 0; }
+    inline int AddMenuPage() { return 0; }
 #endif
 }

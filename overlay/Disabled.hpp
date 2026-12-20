@@ -40,8 +40,6 @@ namespace asi_overlay
         static constexpr HMODULE host = nullptr;
         int hotkey = 0;
         bool hotkeyCtrl = true;
-        int pageHotkey = 0;
-        int pageHotkeyTarget = -1;
         std::string fallbackLanguage;
         bool dark = true;
 
