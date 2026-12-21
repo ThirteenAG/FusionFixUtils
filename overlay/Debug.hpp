@@ -161,10 +161,12 @@ namespace asi_debug
                 if (down && key == hotkey && detail::Down(VK_CONTROL) && !(lParam & (1LL << 30)))
                 {
                     // Off right away, even when no camera update comes; on needs the game's view first
+                    // A second press before the update cancels a pending on; the key counts as held until released
                     if (active.load())
                         active = false;
                     else
-                        Instance().toggleRequested = true;
+                        Instance().toggleRequested = !Instance().toggleRequested.load();
+                    Instance().messageHeld = true;
                     return true;
                 }
                 return BlocksGameInput();
@@ -273,6 +275,7 @@ namespace asi_debug
         bool hotkeyHeld = false;
         bool passInput = false;
         std::atomic<bool> toggleRequested = false;
+        std::atomic<bool> messageHeld = false;
 
         static FreeCamera& Instance() { static FreeCamera s; return s; }
 
@@ -287,6 +290,8 @@ namespace asi_debug
             // The physical keyboard when the window's messages don't reach the camera; a toggle from a message wins
             bool down = detail::OwnWindowFocused(window) && (GetAsyncKeyState(VK_CONTROL) & 0x8000) && (GetAsyncKeyState(hotkey) & 0x8000);
             bool requested = toggleRequested.exchange(false);
+            if (messageHeld.exchange(false))
+                hotkeyHeld = true;
             if (requested || (down && !hotkeyHeld))
             {
                 bool on = !active.load();
