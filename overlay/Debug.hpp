@@ -136,6 +136,7 @@ namespace asi_debug
         static inline float padTurnRate = 120.0f;   // degrees per second at full stick
         static inline float fov = 0.0f;             // degrees; 0 keeps the game's
         static inline bool rightHanded = true;
+        static inline bool overhead = false;        // forward points along the map, up changes height
         static inline bool invertY = false;
         static inline int hotkey = 'B';             // with Ctrl
         static inline HWND window = nullptr;        // the game's window, for focus and the cursor fallback
@@ -339,7 +340,7 @@ namespace asi_debug
 
             // Keys count while the game's window has the keyboard, or when its messages said they are held
             bool focused = detail::OwnWindowFocused(window);
-            if (focused && !mouseFed)
+            if (focused && !mouseFed && !overhead)
                 CursorMouse();
             yaw += float(mouseX) * sensitivity;
             pitch -= float(mouseY) * sensitivity;
@@ -379,6 +380,12 @@ namespace asi_debug
                 }
             }
 
+            if (overhead)
+            {
+                float step = speed * boost * dt;
+                position = position + Right() * (move.x * step) + forward * (move.y * step) + worldUp * (move.z * step);
+                return;
+            }
             if (invertY)
                 pitch = -pitch;
 
@@ -450,7 +457,7 @@ namespace asi_debug
     {
     public:
         static inline float speed = 10.0f, maxSpeed = 200.0f, sensitivity = 0.12f, padTurnRate = 120.0f, fov = 0.0f;
-        static inline bool rightHanded = true, invertY = false;
+        static inline bool rightHanded = true, invertY = false, overhead = false;
         static inline int hotkey = 'B';
         static inline HWND window = nullptr;
         static constexpr bool Active() { return false; }

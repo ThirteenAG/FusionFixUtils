@@ -46,6 +46,11 @@ The hotkey is `Overlay::hotkey` (a virtual-key code, default `VK_F10`) with `Ove
 Ctrl must be held).
 
 - `Overlay.hpp`: the window, input and the UI. `OverlayD3D8.hpp` / `OverlayD3D9.hpp` / `OverlayD3D11.hpp` / `OverlayD3D12.hpp` / `OverlayOpenGL.hpp` / `OverlayVulkan.hpp`: the renderers.
+- `OverlaySoftware.hpp` draws into the final image of games with no 3D device. Call
+  `SoftwareOverlay::Present(hwnd, module, bits, pitch, width, height, red, green, blue)` after scaling.
+  Supply RGB masks for 32-bit, RGB565 or RGB555 pixels. Point `bits` at the top row and use a negative
+  byte pitch for bottom-up images. Initialize once before routing messages. While closed, skip the
+  surface lock and pixel conversion. ImGui owns the texture pixels.
 - `Supporter.hpp`: the supporter token check and the panel's texts (below).
 - `SettingsModel.hpp`: the model without ImGui (pages in the hub's order, presets, saved vs running values, search).
 - `Extensions.hpp`: the registry of extra pages, rows and menus (below).
