@@ -91,6 +91,27 @@ namespace asi_overlay
         void ShutdownRenderer() {}
     };
 
+    class OpenGLOverlay : public Overlay
+    {
+    public:
+        template<typename... Args> void Present(Args&&...) {}
+        void ShutdownRenderer() {}
+        void ContextLost() {}
+    };
+
+    class VulkanOverlay : public Overlay
+    {
+    public:
+        struct Target {};
+        struct NoSemaphore
+        {
+            template<typename T> constexpr operator T() const { return T{}; }
+        };
+        template<typename... Args> constexpr NoSemaphore Present(Args&&...) { return {}; }
+        void BeforeReset() {}
+        void ShutdownRenderer() {}
+    };
+
     class D3D12Overlay : public Overlay
     {
     public:

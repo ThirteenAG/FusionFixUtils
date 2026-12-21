@@ -44,10 +44,38 @@ pages needs no `#ifdef`. Code that calls ImGui itself, or hooks only to feed the
 The hotkey is `Overlay::hotkey` (a virtual-key code, default `VK_F10`) with `Overlay::hotkeyCtrl` (default `true`:
 Ctrl must be held).
 
-- `Overlay.hpp`: the window, input and the UI. `OverlayD3D8.hpp` / `OverlayD3D9.hpp` / `OverlayD3D11.hpp` / `OverlayD3D12.hpp`: the renderers.
+- `Overlay.hpp`: the window, input and the UI. `OverlayD3D8.hpp` / `OverlayD3D9.hpp` / `OverlayD3D11.hpp` / `OverlayD3D12.hpp` / `OverlayOpenGL.hpp` / `OverlayVulkan.hpp`: the renderers.
 - `Supporter.hpp`: the supporter token check and the panel's texts (below).
 - `SettingsModel.hpp`: the model without ImGui (pages in the hub's order, presets, saved vs running values, search).
 - `Extensions.hpp`: the registry of extra pages, rows and menus (below).
+
+## OpenGL and Vulkan
+
+Use the same Win32 backend, window messages, module handle and input routing as the Direct3D overlays.
+Call the renderer on the presentation thread even while closed so the window can receive Ctrl+F10.
+Serialize overlay calls and keep one active renderer per plugin.
+
+For OpenGL 3.0 or later, compile `overlay/OverlayOpenGL.cpp` once with the ImGui include path and link
+`opengl32`. That file includes the OpenGL 3 backend. Call `OpenGLOverlay::Present(dc, module)` just
+before SwapBuffers with the double-buffered window context current. The optional third argument
+selects a separate input window. Call `ShutdownRenderer()` with the old context current before
+switching or deleting it. If the context has already been lost, call `ContextLost()` to discard CPU
+state without deleting object names in a different context.
+
+For Vulkan, compile `imgui_impl_vulkan.cpp` with `IMGUI_IMPL_VULKAN_NO_PROTOTYPES` and include
+Vulkan-Headers (the tests fetch a pinned revision with `tools/fetch-test-deps.ps1`). No SDK or loader
+import library is required. Fill `VulkanOverlay::Target` from the graphics queue and swapchain creation
+calls and the actual image list. Resolve device functions through vkGetDeviceProcAddr and fall back to
+vkGetInstanceProcAddr for instance functions. Use one unprotected color-attachment swapchain with
+the same graphics and present queue. Skip other presents.
+
+After transitioning to PRESENT_SRC_KHR and before vkQueuePresentKHR, call
+`Present(hwnd, module, target, imageIndex, waits, presentingQueue)`. If it returns a semaphore, pass
+a local copy of the present info with that single wait in place of the original waits. Otherwise
+pass the original info unchanged. Keep queue access serialized. Call `BeforeReset()` before destroying
+the swapchain and `ShutdownRenderer()` before destroying the logical device. The render pass needs
+no optional device features. Tests read back real back buffers and report availability of validation
+and synchronization validation.
 
 ## Supporter check
 

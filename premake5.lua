@@ -78,7 +78,7 @@ workspace "FusionFixUtils"
 function testdeps()
    includedirs { deps .. "/injector/include", deps .. "/injector/safetyhook/include", deps .. "/injector/zydis" }
    includedirs { deps .. "/hooking" }
-   includedirs { "imgui", deps .. "/d3d8" }
+   includedirs { "imgui", deps .. "/d3d8", deps .. "/Vulkan-Headers/include" }
 end
 
 project "FusionFixUtilsTests"
@@ -92,13 +92,13 @@ project "FusionFixUtilsTests"
    -- ImGui: the overlay's frames in a hidden window (tests/overlay.cpp), D3D12 ones on the software device
    -- (tests/overlay12.cpp); the fixes define
    -- ASI_OVERLAY only in their debug builds, the tests always (StandaloneHeaders compiles the headers without it)
-   defines { "ASI_OVERLAY" }
+   defines { "ASI_OVERLAY", "IMGUI_IMPL_VULKAN_NO_PROTOTYPES" }
    files { "imgui/imgui.cpp", "imgui/imgui_draw.cpp", "imgui/imgui_tables.cpp", "imgui/imgui_widgets.cpp", "imgui/backends/imgui_impl_win32.cpp",
-      "imgui/backends/imgui_impl_dx12.cpp" }
+      "imgui/backends/imgui_impl_dx12.cpp", "imgui/backends/imgui_impl_vulkan.cpp", "overlay/OverlayOpenGL.cpp" }
    filter { "files:" .. deps .. "/** or imgui/**" }
       warnings "Off"
    filter {}
-   links { "d3d9", "d3d11", "d3d12", "dxgi", "bcrypt", "psapi", "windowscodecs" }
+   links { "opengl32", "d3d9", "d3d11", "d3d12", "dxgi", "bcrypt", "psapi", "windowscodecs" }
    dependson { "CallbackProbe", "FakeHub" }
 
 -- A DLL that nothing loads until a test does
