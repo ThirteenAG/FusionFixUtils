@@ -197,6 +197,8 @@ namespace asi_debug
                 return false;
             }
         }
+        // The game passes its field of view, so the menu can change it
+        static bool HasFov() { return hasFov.load(); }
         static bool BlocksGameInput() { return active.load() && !Instance().passInput; }
 
         static void Toggle() { Set(!active.load()); }
@@ -232,6 +234,7 @@ namespace asi_debug
             auto& s = Instance();
             std::lock_guard lock(s.mutex);
             dt = std::clamp(dt, 0.0f, 0.25f);
+            hasFov = fovDegrees != nullptr;
             s.worldUp = up.Normalized();
             if (!active.load())
             {
@@ -264,6 +267,7 @@ namespace asi_debug
 
     private:
         static inline std::atomic<bool> active = false;
+        static inline std::atomic<bool> hasFov = false;
 
         std::mutex mutex;
         Vector gamePosition, gameForward{ 0, 1, 0 };
@@ -433,6 +437,7 @@ namespace asi_debug
         static inline int hotkey = 'B';
         static inline HWND window = nullptr;
         static constexpr bool Active() { return false; }
+        static constexpr bool HasFov() { return false; }
         static constexpr bool BlocksGameInput() { return false; }
         static void Toggle() {}
         static void Set(bool) {}

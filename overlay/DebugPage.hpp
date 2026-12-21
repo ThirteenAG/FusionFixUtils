@@ -25,7 +25,8 @@ namespace asi_debug
                 FreeCamera::Set(on);
             ui.Slider("Speed", FreeCamera::speed, FreeCamera::maxSpeed / 2000.0f, FreeCamera::maxSpeed, "%.1f units/s", "How fast the camera flies, in the game's units per second.");
             ui.Slider("Mouse sensitivity", FreeCamera::sensitivity, 0.01f, 0.5f, "%.2f deg", "Degrees per mouse count.");
-            ui.Slider("Field of view", FreeCamera::fov, 0.0f, 120.0f, FreeCamera::fov > 0.0f ? "%.0f deg" : "Game's", "0 keeps the game's field of view.");
+            if (FreeCamera::HasFov())
+                ui.Slider("Field of view", FreeCamera::fov, 0.0f, 120.0f, FreeCamera::fov > 0.0f ? "%.0f deg" : "Game's", "0 keeps the game's field of view.");
             ui.Toggle("Invert look", FreeCamera::invertY);
             bool pass = FreeCamera::PassesInput();
             if (ui.Toggle("Game keeps input", pass, "The game still sees keys, mouse and pad while the camera flies."))
@@ -70,7 +71,7 @@ namespace asi_debug
                 auto& spots = Menu::Spots();
                 for (size_t i = 0; i < spots.size(); ++i)
                 {
-                    std::string label = "Go to " + FormatVector(spots[i]) + "##" + std::to_string(i);
+                    std::string label = "Spot " + std::to_string(i + 1) + ": " + FormatVector(spots[i]);
                     if (ui.Button(label.c_str(), "Moves the player there.", "Go"))
                         teleport.set(spots[i]);
                 }
