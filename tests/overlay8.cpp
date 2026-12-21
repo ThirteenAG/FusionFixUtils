@@ -35,10 +35,10 @@ namespace
             return SUCCEEDED(d3d->CreateDevice(D3DADAPTER_DEFAULT, D3DDEVTYPE_HAL, window, D3DCREATE_SOFTWARE_VERTEXPROCESSING, &parameters, &device));
         }
         // Pixels that aren't black after the overlay's Present
-        size_t Frame(asi_overlay::D3D8Overlay& overlay)
+        size_t Frame(asi_overlay::D3D8Overlay& overlay, const RECT* source = nullptr, size_t* outside = nullptr)
         {
             device->Clear(0, nullptr, D3DCLEAR_TARGET, 0, 1.0f, 0);
-            overlay.Present(device.Get(), GetModuleHandleW(nullptr));
+            overlay.Present(device.Get(), GetModuleHandleW(nullptr), source);
             size_t drawn = 0;
             ComPtr<IDirect3DSurface8> target;
             D3DLOCKED_RECT locked{};
@@ -46,7 +46,11 @@ namespace
             {
                 for (UINT y = 0; y < parameters.BackBufferHeight; ++y)
                     for (UINT x = 0; x < parameters.BackBufferWidth; ++x)
-                        drawn += (reinterpret_cast<const uint32_t*>(static_cast<const BYTE*>(locked.pBits) + y * locked.Pitch)[x] & 0xFFFFFF) != 0;
+                        if (reinterpret_cast<const uint32_t*>(static_cast<const BYTE*>(locked.pBits) + y * locked.Pitch)[x] & 0xFFFFFF)
+                        {
+                            ++drawn;
+                            if (outside && !PtInRect(source, { LONG(x), LONG(y) })) ++*outside;
+                        }
                 target->UnlockRect();
             }
             device->Present(nullptr, nullptr, nullptr, nullptr);
@@ -76,6 +80,12 @@ TEST_CASE("overlay: D3D8 frames, device state, reset and another device")
     overlay.SetOpen(true);
     for (int i = 0; i < 8; ++i) renderer.Frame(overlay);
     CHECK(renderer.Frame(overlay) > 10000);
+
+    // Only the part of the back buffer that the game shows
+    RECT source{ 100, 50, 900, 500 };
+    size_t outside = 0;
+    CHECK(renderer.Frame(overlay, &source, &outside) > 10000);
+    CHECK(outside == 0);
 
     // The game's state comes back, a target of its own included
     auto device = renderer.device.Get();

@@ -16,8 +16,9 @@ namespace asi_overlay
     class D3D8Overlay : public Overlay
     {
     public:
-        // Call immediately before Present (after the game's EndScene/UI)
-        void Present(IDirect3DDevice8* current, HMODULE module)
+        // Call immediately before Present (after the game's EndScene/UI). `source` is the source rectangle the game gives
+        // Present: a game in a window may keep a back buffer as large as the desktop and show only that part of it.
+        void Present(IDirect3DDevice8* current, HMODULE module, const RECT* source = nullptr)
         {
             if (!current) return;
             if (device != current)
@@ -50,8 +51,10 @@ namespace asi_overlay
                     NewFrame();
                     D3DSURFACE_DESC desc{};
                     backbuffer->GetDesc(&desc);
-                    ScaleD3D9DrawData(ImGui::GetDrawData(), float(desc.Width), float(desc.Height));
-                    Render(ImGui::GetDrawData());
+                    RECT area{ 0, 0, LONG(desc.Width), LONG(desc.Height) };
+                    if (source && !IntersectRect(&area, &area, source)) area = { 0, 0, LONG(desc.Width), LONG(desc.Height) };
+                    ScaleD3D9DrawData(ImGui::GetDrawData(), float(area.right - area.left), float(area.bottom - area.top));
+                    Render(ImGui::GetDrawData(), area.left, area.top);
                     if (ownScene) device->EndScene();
                 }
             }
@@ -219,9 +222,9 @@ namespace asi_overlay
         }
 
         // Direct3D 8 has no scissor test: the viewport is the clip rectangle, with a projection that keeps every pixel in place
-        void Clip(const RECT& area)
+        void Clip(const RECT& area, LONG x, LONG y)
         {
-            D3DVIEWPORT8 viewport{ DWORD(area.left), DWORD(area.top), DWORD(area.right - area.left), DWORD(area.bottom - area.top), 0.0f, 1.0f };
+            D3DVIEWPORT8 viewport{ DWORD(area.left + x), DWORD(area.top + y), DWORD(area.right - area.left), DWORD(area.bottom - area.top), 0.0f, 1.0f };
             device->SetViewport(&viewport);
             // Samples are at pixel centres; ImGui's coordinates are pixel corners
             float left = area.left + 0.5f, top = area.top + 0.5f, width = float(viewport.Width), height = float(viewport.Height);
@@ -235,7 +238,7 @@ namespace asi_overlay
             device->SetTransform(D3DTS_PROJECTION, &projection);
         }
 
-        void Render(ImDrawData* data)
+        void Render(ImDrawData* data, LONG x, LONG y)
         {
             if (!data || data->DisplaySize.x <= 0 || data->DisplaySize.y <= 0) return;
             if (data->Textures)
@@ -261,7 +264,7 @@ namespace asi_overlay
                     RECT clip{ std::max(LONG(command.ClipRect.x - origin.x), 0L), std::max(LONG(command.ClipRect.y - origin.y), 0L),
                         LONG(std::min(command.ClipRect.z - origin.x, data->DisplaySize.x)), LONG(std::min(command.ClipRect.w - origin.y, data->DisplaySize.y)) };
                     if (clip.right <= clip.left || clip.bottom <= clip.top || command.ElemCount == 0) continue;
-                    Clip(clip);
+                    Clip(clip, x, y);
                     device->SetTexture(0, reinterpret_cast<IDirect3DTexture8*>(uintptr_t(command.GetTexID())));
                     device->DrawIndexedPrimitiveUP(D3DPT_TRIANGLELIST, 0, UINT(list->VtxBuffer.Size - int(command.VtxOffset)), command.ElemCount / 3,
                         list->IdxBuffer.Data + command.IdxOffset, sizeof(ImDrawIdx) == 2 ? D3DFMT_INDEX16 : D3DFMT_INDEX32,
