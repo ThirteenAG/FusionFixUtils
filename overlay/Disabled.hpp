@@ -78,6 +78,12 @@ namespace asi_overlay
         void ShutdownRenderer() {}
     };
 
+    class D3D6Overlay : public SoftwareOverlay
+    {
+    public:
+        template<typename... Args> bool Present(Args&&...) { return false; }
+    };
+
     class D3D8Overlay : public Overlay
     {
     public:
