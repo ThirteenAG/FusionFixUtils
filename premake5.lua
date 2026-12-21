@@ -78,7 +78,7 @@ workspace "FusionFixUtils"
 function testdeps()
    includedirs { deps .. "/injector/include", deps .. "/injector/safetyhook/include", deps .. "/injector/zydis" }
    includedirs { deps .. "/hooking" }
-   includedirs { "imgui" }
+   includedirs { "imgui", deps .. "/d3d8" }
 end
 
 project "FusionFixUtilsTests"

@@ -44,7 +44,7 @@ pages needs no `#ifdef`. Code that calls ImGui itself, or hooks only to feed the
 The hotkey is `Overlay::hotkey` (a virtual-key code, default `VK_F10`) with `Overlay::hotkeyCtrl` (default `true`:
 Ctrl must be held).
 
-- `Overlay.hpp`: the window, input and the UI. `OverlayD3D9.hpp` / `OverlayD3D11.hpp` / `OverlayD3D12.hpp`: the renderers.
+- `Overlay.hpp`: the window, input and the UI. `OverlayD3D8.hpp` / `OverlayD3D9.hpp` / `OverlayD3D11.hpp` / `OverlayD3D12.hpp`: the renderers.
 - `Supporter.hpp`: the supporter token check and the panel's texts (below).
 - `SettingsModel.hpp`: the model without ImGui (pages in the hub's order, presets, saved vs running values, search).
 - `Extensions.hpp`: the registry of extra pages, rows and menus (below).

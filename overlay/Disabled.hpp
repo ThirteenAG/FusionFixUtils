@@ -67,6 +67,14 @@ namespace asi_overlay
         void NewFrame(float = 0, float = 0, bool = false) {}
     };
 
+    class D3D8Overlay : public Overlay
+    {
+    public:
+        template<typename... Args> void Present(Args&&...) {}
+        void BeforeReset() {}
+        void ShutdownRenderer() {}
+    };
+
     class D3D9Overlay : public Overlay
     {
     public:

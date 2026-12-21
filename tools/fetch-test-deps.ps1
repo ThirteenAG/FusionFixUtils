@@ -30,5 +30,16 @@ function Fetch($name, $url, $commit)
 }
 
 $injector = Fetch 'injector' 'https://github.com/ThirteenAG/injector' '4af17c35774d08c85aeabb64a164bdc7c4ead5dc'
+# The Direct3D 8 headers, which the Windows SDK no longer has: d3d8.h and what it includes
+$d3d8 = Join-Path $root 'd3d8'
+New-Item -ItemType Directory -Force -Path $d3d8 | Out-Null
+foreach ($name in 'd3d8.h', 'd3d8types.h', 'd3d8caps.h')
+{
+    $file = Join-Path $d3d8 $name
+    if (-not (Test-Path $file))
+    {
+        Invoke-WebRequest -UseBasicParsing -OutFile $file "https://raw.githubusercontent.com/ThirteenAG/WidescreenFixesPack/5af36b71/includes/minidx8/$name"
+    }
+}
 Fetch 'injector\safetyhook' 'https://github.com/cursey/safetyhook' '19223663fb8a573253ffb2e82da87cc354bf5c16' | Out-Null
 Fetch 'hooking' 'https://github.com/ThirteenAG/Hooking.Patterns' '460a47bc813085b66c79768531caab1ed5ea96fc' | Out-Null
