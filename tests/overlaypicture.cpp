@@ -63,6 +63,7 @@ namespace overlay_picture
     {
         frame();
         auto file = std::filesystem::temp_directory_path() / ("FusionFixUtils-" + std::to_string(GetCurrentProcessId()) + "-" + name + ".token");
+        overlay.framed = false;
         OpenLikeSupporter(overlay, file);
         std::filesystem::remove(file);
         CHECK(overlay.SupporterStatus() == asi_overlay::supporter::Status::Valid);

@@ -103,6 +103,7 @@ TEST_CASE("overlay: without a valid supporter token the panel opens instead of t
     asi_overlay::Overlay overlay;
     REQUIRE(overlay.Initialize(window.hwnd, GetModuleHandleW(nullptr)));
     overlay.supporterFile = folder / L"supporter.token";
+    CHECK(overlay.framed); // the default view
 
     // No token
     overlay.SetOpen(true);

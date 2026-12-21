@@ -424,7 +424,7 @@ namespace asi_overlay
         std::string fallbackLanguage = "en";
         bool dark = true;
         // The game beside the options: its whole picture in a frame (true) or as it is, on the undarkened right side
-        bool framed = false;
+        bool framed = true;
         // The overlay is a Supporter feature (Supporter.hpp): the token FusionFixHub keeps, checked at each open.
         // Builds with ASI_OVERLAY_NO_SUPPORTER_CHECK (development, automation) skip the check.
         std::filesystem::path supporterFile = supporter::DefaultFile();
@@ -1259,8 +1259,8 @@ namespace asi_overlay
                 if (ImGui::MenuItem("Expand all groups")) expandAll = true;
                 if (ImGui::MenuItem("Collapse all groups")) collapseAll = true;
                 ImGui::Separator();
-                if (ImGui::MenuItem("Game beside the options", nullptr, !framed)) framed = false;
                 if (ImGui::MenuItem("Game in a frame", nullptr, framed)) framed = true;
+                if (ImGui::MenuItem("Game beside the options", nullptr, !framed)) framed = false;
                 ImGui::Separator();
                 if (ImGui::MenuItem("Dark", nullptr, dark)) { dark = true; themeSet = true; }
                 if (ImGui::MenuItem("Light", nullptr, !dark)) { dark = false; themeSet = true; }
