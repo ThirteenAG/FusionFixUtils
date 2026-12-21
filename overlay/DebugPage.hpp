@@ -82,7 +82,7 @@ namespace asi_debug
         if (speed.get && speed.set && ui.Section("Game speed"))
         {
             float value = speed.get();
-            if (ui.Slider("Game speed", value, 0.0f, 4.0f, "%.2f x", "0 stops the world, 1 is normal."))
+            if (ui.Slider("Game speed", value, speed.minimum, 4.0f, "%.2f x", "1 is normal."))
                 speed.set(value);
             if (ui.Button("Normal speed", nullptr, "Reset"))
                 speed.set(1.0f);

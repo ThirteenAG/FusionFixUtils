@@ -8,6 +8,7 @@
 #include "fonts/FallbackFont.hpp"
 #include "MessageGate.hpp"
 #include "Supporter.hpp"
+#include <float.h>
 #include <shellapi.h>
 #pragma comment(lib, "shell32.lib")
 #include "imgui.h"
@@ -271,9 +272,18 @@ namespace asi_overlay
     class Overlay
     {
     public:
+        // Games may leave another rounding mode set (toward zero, for one); the CRT's number parsing expects the
+        // default, so the overlay runs with round to nearest and gives the game its mode back
+        struct Rounding
+        {
+            unsigned int previous = 0;
+            Rounding() { _controlfp_s(&previous, 0, 0); unsigned int unused; _controlfp_s(&unused, _RC_NEAR, _MCW_RC); }
+            ~Rounding() { unsigned int unused; _controlfp_s(&unused, previous & _MCW_RC, _MCW_RC); }
+        };
         struct Scope
         {
             std::unique_lock<std::recursive_mutex> lock;
+            Rounding rounding;
             ImGuiContext* previous;
             Scope(Overlay& o) : lock(o.mutex), previous(ImGui::GetCurrentContext()) { ImGui::SetCurrentContext(o.context); }
             // With a lock taken already (the window procedure's try, MessageGate)

@@ -72,6 +72,7 @@ namespace asi_debug
     {
         std::function<float()> get;             // 1 = normal
         std::function<void(float)> set;
+        float minimum = 0.0f;                   // the slowest rate the game can run at
     };
 
 #ifdef ASI_OVERLAY
@@ -158,7 +159,7 @@ namespace asi_debug
                 if (key == VK_LSHIFT || key == VK_RSHIFT) key = VK_SHIFT;
                 if (key == VK_LMENU || key == VK_RMENU) key = VK_MENU;
                 detail::held[key] = down;
-                if (down && key == hotkey && detail::Down(VK_CONTROL) && !(lParam & (1LL << 30)))
+                if (down && key == hotkey && detail::Down(VK_CONTROL) && !(lParam & (1LL << 30)) && !Instance().asyncHeld.load())
                 {
                     // Off right away, even when no camera update comes; on needs the game's view first
                     // A second press before the update cancels a pending on; the key counts as held until released
@@ -216,6 +217,14 @@ namespace asi_debug
                 s.cursorCentred = false;
             }
             active = on;
+        }
+
+        // The fix feeds the mouse itself (AddMouse); the camera never moves the cursor to read it
+        static void UseOwnMouse()
+        {
+            auto& s = Instance();
+            std::lock_guard lock(s.mutex);
+            s.mouseFed = true;
         }
 
         // Raw mouse counts from the fix's mouse hook, any thread
@@ -280,6 +289,7 @@ namespace asi_debug
         bool passInput = false;
         std::atomic<bool> toggleRequested = false;
         std::atomic<bool> messageHeld = false;
+        std::atomic<bool> asyncHeld = false;     // the camera update saw this press on the keyboard already
 
         static FreeCamera& Instance() { static FreeCamera s; return s; }
 
@@ -312,6 +322,7 @@ namespace asi_debug
                 }
             }
             hotkeyHeld = down || requested;
+            asyncHeld = down;
         }
 
         void Fly(float dt)
@@ -442,6 +453,7 @@ namespace asi_debug
         static void Toggle() {}
         static void Set(bool) {}
         static void AddMouse(int, int) {}
+        static void UseOwnMouse() {}
         static bool Message(UINT, WPARAM, LPARAM) { return false; }
         static bool Update(float, Vector&, Vector&, Vector&, float* = nullptr) { return false; }
         static Vector Position() { return {}; }
