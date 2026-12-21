@@ -39,6 +39,7 @@ namespace asi_overlay
                 device->AddRef();
             }
             Scope scope(*this);
+            if (copy && !WantsPicture()) BeforeReset();
             if (!IsOpen() || FAILED(device->TestCooperativeLevel())) return;
             IDirect3DSurface8* backbuffer = nullptr;
             if (FAILED(device->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &backbuffer))) return;
@@ -47,12 +48,13 @@ namespace asi_overlay
                 if (state)
                 {
                     device->SetRenderTarget(backbuffer, nullptr);
-                    bool ownScene = SUCCEEDED(device->BeginScene());
-                    NewFrame();
                     D3DSURFACE_DESC desc{};
                     backbuffer->GetDesc(&desc);
                     RECT area{ 0, 0, LONG(desc.Width), LONG(desc.Height) };
                     if (source && !IntersectRect(&area, &area, source)) area = { 0, 0, LONG(desc.Width), LONG(desc.Height) };
+                    if (WantsPicture()) CopyPicture(backbuffer, desc, area);
+                    bool ownScene = SUCCEEDED(device->BeginScene());
+                    NewFrame();
                     ScaleD3D9DrawData(ImGui::GetDrawData(), float(area.right - area.left), float(area.bottom - area.top));
                     Render(ImGui::GetDrawData(), area.left, area.top);
                     if (ownScene) device->EndScene();
@@ -61,14 +63,21 @@ namespace asi_overlay
             backbuffer->Release();
         }
 
-        // Nothing to release: kept so a game's reset hook looks the same with every renderer
-        void BeforeReset() {}
+        void BeforeReset()
+        {
+            if (copy) copy->Release();
+            if (read) read->Release();
+            copy = nullptr;
+            read = nullptr;
+            picture = ImTextureID_Invalid;
+        }
 
         void ShutdownRenderer()
         {
             if (!device) return;
             Scope scope(*this);
             SetOpen(false);
+            BeforeReset();
             for (ImTextureData* texture : ImGui::GetPlatformIO().Textures)
                 if (texture->RefCount == 1)
                 {
@@ -86,6 +95,62 @@ namespace asi_overlay
 
     private:
         IDirect3DDevice8* device = nullptr;
+        IDirect3DTexture8* copy = nullptr;
+        IDirect3DSurface8* read = nullptr;
+        UINT copyWidth{}, copyHeight{};
+
+        // CopyRects needs matching formats. Strip alpha while moving to a reset-safe texture.
+        void CopyPicture(IDirect3DSurface8* source, const D3DSURFACE_DESC& desc, const RECT& area)
+        {
+            UINT w = area.right - area.left, h = area.bottom - area.top;
+            // Resolve the whole multisampled buffer before cropping the visible part.
+            bool resolve = desc.MultiSampleType != D3DMULTISAMPLE_NONE;
+            UINT rw = resolve ? desc.Width : w, rh = resolve ? desc.Height : h;
+            D3DSURFACE_DESC old{};
+            if (read) read->GetDesc(&old);
+            if (!read || old.Width != rw || old.Height != rh || old.Format != desc.Format ||
+                copyWidth != w || copyHeight != h)
+            {
+                BeforeReset();
+                if (desc.Format != D3DFMT_X8R8G8B8 && desc.Format != D3DFMT_A8R8G8B8 && desc.Format != D3DFMT_R5G6B5 &&
+                    desc.Format != D3DFMT_X1R5G5B5 && desc.Format != D3DFMT_A1R5G5B5) return;
+                if (FAILED(device->CreateImageSurface(rw, rh, desc.Format, &read)) ||
+                    FAILED(device->CreateTexture(w, h, 1, 0, D3DFMT_X8R8G8B8, D3DPOOL_MANAGED, &copy))) return BeforeReset();
+            }
+            POINT origin{};
+            D3DLOCKED_RECT src{}, dst{};
+            copyWidth = w;
+            copyHeight = h;
+            bool full = rw == desc.Width && rh == desc.Height;
+            auto copied = full ? device->CopyRects(source, nullptr, 0, read, nullptr) :
+                device->CopyRects(source, &area, 1, read, &origin);
+            if (FAILED(copied) || FAILED(read->LockRect(&src, resolve ? &area : nullptr, D3DLOCK_READONLY))) return BeforeReset();
+            if (FAILED(copy->LockRect(0, &dst, nullptr, 0)))
+            {
+                read->UnlockRect();
+                return BeforeReset();
+            }
+            for (UINT y = 0; y < h; ++y)
+            {
+                auto row = static_cast<const BYTE*>(src.pBits) + y * src.Pitch;
+                auto out = reinterpret_cast<DWORD*>(static_cast<BYTE*>(dst.pBits) + y * dst.Pitch);
+                if (desc.Format == D3DFMT_X8R8G8B8 || desc.Format == D3DFMT_A8R8G8B8) memcpy(out, row, w * 4);
+                else
+                {
+                    bool rgb565 = desc.Format == D3DFMT_R5G6B5;
+                    for (UINT x = 0; x < w; ++x)
+                    {
+                        unsigned c = reinterpret_cast<const WORD*>(row)[x];
+                        unsigned r = (c >> (rgb565 ? 11 : 10)) & 31, g = (c >> 5) & (rgb565 ? 63 : 31);
+                        out[x] = ((r * 255 / 31) << 16) | ((g * 255 / (rgb565 ? 63 : 31)) << 8) | ((c & 31) * 255 / 31);
+                    }
+                }
+            }
+            auto result = copy->UnlockRect(0);
+            if (FAILED(read->UnlockRect()) || FAILED(result)) return BeforeReset();
+            picture = ImTextureID(uintptr_t(copy));
+        }
+
         struct Vertex { float x, y, z; D3DCOLOR color; float u, v; };
         std::vector<Vertex> vertices;
 

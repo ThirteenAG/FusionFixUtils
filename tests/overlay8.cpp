@@ -6,6 +6,7 @@
 #endif
 #include "../overlay/OverlayD3D8.hpp"
 #include "check.h"
+#include "overlaypicture.h"
 #include <wrl/client.h>
 
 using Microsoft::WRL::ComPtr;
@@ -175,6 +176,67 @@ TEST_CASE("overlay: D3D8 frames, device state, reset and another device")
     overlay.SetOpen(true);
     renderer.Frame(overlay);
     CHECK(renderer.Frame(overlay) > 10000);
+    overlay.ShutdownRenderer();
+    DestroyWindow(renderer.window);
+}
+
+void overlay_picture::Direct3D8()
+{
+    Renderer renderer;
+    if (!renderer.Start())
+    {
+        std::printf("  no Direct3D 8 device, skipped\n");
+        DestroyWindow(renderer.window);
+        return;
+    }
+    asi_overlay::D3D8Overlay overlay;
+    auto d = renderer.device.Get();
+    auto frame = [&]
+    {
+        ComPtr<IDirect3DSurface8> target, after;
+        REQUIRE(SUCCEEDED(d->GetBackBuffer(0, D3DBACKBUFFER_TYPE_MONO, &target)));
+        D3DRECT right{ Width / 2, 0, Width, Height };
+        d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xc80000, 1, 0);
+        d->Clear(1, &right, D3DCLEAR_TARGET, 0xc800, 1, 0);
+        d->SetRenderState(D3DRS_FOGENABLE, TRUE);
+        d->SetTextureStageState(0, D3DTSS_COLOROP, D3DTOP_ADD);
+        overlay.Present(d, GetModuleHandleW(nullptr));
+        DWORD fog{}, op{};
+        CHECK(SUCCEEDED(d->GetRenderTarget(&after)) && after == target);
+        CHECK(SUCCEEDED(d->GetRenderState(D3DRS_FOGENABLE, &fog)) && fog);
+        CHECK(SUCCEEDED(d->GetTextureStageState(0, D3DTSS_COLOROP, &op)) && op == D3DTOP_ADD);
+        D3DLOCKED_RECT lock{};
+        REQUIRE(SUCCEEDED(target->LockRect(&lock, nullptr, D3DLOCK_READONLY)));
+        Image image(Width * Height);
+        for (int y = 0; y < Height; ++y) memcpy(&image[y * Width], static_cast<BYTE*>(lock.pBits) + y * lock.Pitch, Width * 4);
+        target->UnlockRect();
+        return image;
+    };
+    Check(overlay, "d3d8", frame);
+    overlay.framed = true;
+    frame();
+    overlay.BeforeReset();
+    REQUIRE(SUCCEEDED(d->Reset(&renderer.parameters)));
+    frame();
+    REQUIRE(overlay.picture != ImTextureID_Invalid);
+    overlay.BeforeReset();
+    renderer.parameters.Flags = 0;
+    renderer.parameters.MultiSampleType = D3DMULTISAMPLE_4_SAMPLES;
+    if (SUCCEEDED(d->Reset(&renderer.parameters)))
+    {
+        d->Clear(0, nullptr, D3DCLEAR_TARGET, 0xc80000, 1, 0);
+        overlay.Present(d, GetModuleHandleW(nullptr));
+        REQUIRE(overlay.picture != ImTextureID_Invalid);
+        auto copy = reinterpret_cast<IDirect3DTexture8*>(uintptr_t(overlay.picture));
+        D3DLOCKED_RECT lock{};
+        REQUIRE(SUCCEEDED(copy->LockRect(0, &lock, nullptr, D3DLOCK_READONLY)));
+        CHECK((*static_cast<DWORD*>(lock.pBits) & 0xffffff) == 0xc80000);
+        copy->UnlockRect(0);
+    }
+    else std::printf("  no Direct3D 8 multisampled back buffer, skipped\n");
+    overlay.SetOpen(false);
+    overlay.Present(d, GetModuleHandleW(nullptr));
+    CHECK(overlay.picture == ImTextureID_Invalid);
     overlay.ShutdownRenderer();
     DestroyWindow(renderer.window);
 }

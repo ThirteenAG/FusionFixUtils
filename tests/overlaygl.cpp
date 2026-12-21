@@ -1,6 +1,7 @@
 #define NOMINMAX
 #include "../overlay/OverlayOpenGL.hpp"
 #include "check.h"
+#include "overlaypicture.h"
 
 namespace
 {
@@ -40,7 +41,7 @@ namespace
             DestroyWindow(hwnd);
         }
 
-        size_t Frame(asi_overlay::OpenGLOverlay& overlay)
+        size_t Frame(asi_overlay::OpenGLOverlay& overlay, overlay_picture::Image* image = nullptr)
         {
             auto gen = reinterpret_cast<void (APIENTRY*)(GLsizei, GLuint*)>(wglGetProcAddress("glGenFramebuffers"));
             auto bind = reinterpret_cast<void (APIENTRY*)(GLenum, GLuint)>(wglGetProcAddress("glBindFramebuffer"));
@@ -62,7 +63,19 @@ namespace
             GLuint fbo{};
             gen(1, &fbo);
             glColorMask(1, 1, 1, 1);
+            RECT area{};
+            GetClientRect(hwnd, &area);
+            glDisable(0x8DB9);
+            glClearColor(image ? 200 / 255.f : 0, 0, 0, 0);
             glClear(GL_COLOR_BUFFER_BIT);
+            if (image)
+            {
+                glEnable(GL_SCISSOR_TEST);
+                glScissor(area.right / 2, 0, area.right / 2, area.bottom);
+                glClearColor(0, 200 / 255.f, 0, 0);
+                glClear(GL_COLOR_BUFFER_BIT);
+                bind(0x8CA8, fbo);
+            }
             bind(0x8CA9, fbo);
             glEnable(0x8DB9);
             glColorMask(0, 1, 0, 0);
@@ -98,12 +111,28 @@ namespace
                 glGetIntegerv(0x935D, v);
                 CHECK(v[0] == 0x935F);
             }
+            if (image)
+            {
+                glGetIntegerv(0x8CAA, v);
+                CHECK(GLuint(v[0]) == fbo);
+                CHECK(glIsEnabled(GL_SCISSOR_TEST));
+                glDisable(GL_SCISSOR_TEST);
+                bind(0x8CA8, 0);
+            }
             bind(0x8CA9, 0);
             del(1, &fbo);
-            RECT area{};
-            GetClientRect(hwnd, &area);
             std::vector<unsigned> pixels(area.right * area.bottom);
             glReadPixels(0, 0, area.right, area.bottom, GL_RGBA, GL_UNSIGNED_BYTE, pixels.data());
+            if (image)
+            {
+                image->resize(pixels.size());
+                for (int y = 0; y < area.bottom; ++y)
+                    for (int x = 0; x < area.right; ++x)
+                    {
+                        unsigned c = pixels[(area.bottom - 1 - y) * area.right + x];
+                        (*image)[y * area.right + x] = ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255);
+                    }
+            }
             CHECK(glGetError() == GL_NO_ERROR);
             SwapBuffers(dc);
             return std::count_if(pixels.begin(), pixels.end(), [](unsigned c) { return c & 0xffffff; });
@@ -133,5 +162,37 @@ TEST_CASE("overlay: OpenGL state, resize, context loss and replacement")
         if (!core) overlay.ContextLost();
         else overlay.ShutdownRenderer();
         CHECK(!overlay.context);
+    }
+}
+
+void overlay_picture::OpenGL()
+{
+    for (bool core : { false, true })
+    {
+        GLWindow gl;
+        if (!gl.Start(core))
+        {
+            std::printf("  no OpenGL device, skipped\n");
+            continue;
+        }
+        asi_overlay::OpenGLOverlay overlay;
+        SetWindowPos(gl.hwnd, nullptr, 0, 0, Width, Height, SWP_NOZORDER | SWP_NOACTIVATE);
+        auto frame = [&]
+        {
+            Image image;
+            gl.Frame(overlay, &image);
+            REQUIRE(image.size() == Width * Height);
+            return image;
+        };
+        Check(overlay, core ? "gl-core" : "gl", frame);
+        overlay.framed = true;
+        frame();
+        SetWindowPos(gl.hwnd, nullptr, 0, 0, 800, 600, SWP_NOZORDER | SWP_NOACTIVATE);
+        CHECK(gl.Frame(overlay) > 10000);
+        CHECK(overlay.picture != ImTextureID_Invalid);
+        overlay.SetOpen(false);
+        gl.Frame(overlay);
+        CHECK(overlay.picture == ImTextureID_Invalid);
+        overlay.ShutdownRenderer();
     }
 }

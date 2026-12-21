@@ -31,6 +31,7 @@ namespace asi_overlay
                 owner = current;
             }
             Scope scope(*this);
+            if (copy.texture && !WantsPicture()) ReleasePicture(true);
             RECT area{};
             if (!IsOpen() || !GetClientRect(drawable, &area) || !area.right || !area.bottom) return;
             if (!started)
@@ -40,6 +41,7 @@ namespace asi_overlay
                 ImGui_ImplOpenGL3_SetClipOrigin(0);
             }
             SavedState state;
+            if (WantsPicture()) CopyPicture(state, area.right, area.bottom);
             ImGui_ImplOpenGL3_NewFrame();
             NewFrame(float(area.right), float(area.bottom), true);
             ImGui_ImplOpenGL3_RenderDrawData(ImGui::GetDrawData());
@@ -57,6 +59,7 @@ namespace asi_overlay
             if (!context) return;
             Scope scope(*this);
             SetOpen(false);
+            ReleasePicture(current);
             if (started)
             {
                 if (current) ImGui_ImplOpenGL3_Shutdown();
@@ -144,6 +147,90 @@ namespace asi_overlay
                 framebuffer(DrawFramebuffer, fbo);
             }
         };
+
+        struct Image
+        {
+            GLuint texture{}, fbo{};
+        };
+        Image copy, resolved;
+        int width{}, height{};
+
+        void ReleasePicture(bool current)
+        {
+            if (current && (copy.fbo || resolved.fbo))
+            {
+                auto remove = reinterpret_cast<void (APIENTRY*)(GLsizei, const GLuint*)>(wglGetProcAddress("glDeleteFramebuffers"));
+                GLuint frames[]{ copy.fbo, resolved.fbo }, ids[]{ copy.texture, resolved.texture };
+                remove(2, frames);
+                glDeleteTextures(2, ids);
+            }
+            copy = resolved = {};
+            picture = ImTextureID_Invalid;
+        }
+
+        void CopyPicture(SavedState& state, int w, int h)
+        {
+            constexpr GLenum read = 0x8CA8, draw = SavedState::DrawFramebuffer, attachment = 0x8CE0;
+            auto generate = reinterpret_cast<void (APIENTRY*)(GLsizei, GLuint*)>(wglGetProcAddress("glGenFramebuffers"));
+            auto attach = reinterpret_cast<void (APIENTRY*)(GLenum, GLenum, GLenum, GLuint, GLint)>(wglGetProcAddress("glFramebufferTexture2D"));
+            auto status = reinterpret_cast<GLenum (APIENTRY*)(GLenum)>(wglGetProcAddress("glCheckFramebufferStatus"));
+            auto blit = reinterpret_cast<void (APIENTRY*)(GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLint, GLbitfield, GLenum)>(
+                wglGetProcAddress("glBlitFramebuffer"));
+            GLint prior{}, buffer{}, texture{}, samples{};
+            glGetIntegerv(0x8CAA, &prior);
+            glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+            glGetIntegerv(0x80A9, &samples);
+            state.framebuffer(read, 0);
+            glGetIntegerv(GL_READ_BUFFER, &buffer);
+            glReadBuffer(GL_BACK);
+            auto scissor = glIsEnabled(GL_SCISSOR_TEST);
+            if (scissor) glDisable(GL_SCISSOR_TEST);
+            if (width != w || height != h || bool(samples) != bool(resolved.texture))
+            {
+                ReleasePicture(true);
+                width = w;
+                height = h;
+            }
+            auto bind = [&](Image& image, int x, int y)
+            {
+                if (!image.fbo)
+                {
+                    generate(1, &image.fbo);
+                    if (!image.fbo) return false;
+                    state.framebuffer(draw, image.fbo);
+                    glGenTextures(1, &image.texture);
+                    if (!image.texture) return false;
+                    glBindTexture(GL_TEXTURE_2D, image.texture);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+                    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+                    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGB8, x, y, 0, GL_RGB, GL_UNSIGNED_BYTE, nullptr);
+                    attach(draw, attachment, GL_TEXTURE_2D, image.texture, 0);
+                    return status(draw) == 0x8CD5;
+                }
+                state.framebuffer(draw, image.fbo);
+                return true;
+            };
+            // Resolve at the original size before filtering and flipping to top-down rows.
+            bool ok = !samples || bind(resolved, w, h);
+            if (ok && samples)
+            {
+                blit(0, 0, w, h, 0, 0, w, h, GL_COLOR_BUFFER_BIT, GL_NEAREST);
+                state.framebuffer(read, resolved.fbo);
+            }
+            int x = std::max(1, w / 2), y = std::max(1, h / 2);
+            if (ok && bind(copy, x, y))
+            {
+                blit(0, h, w, 0, 0, 0, x, y, GL_COLOR_BUFFER_BIT, GL_LINEAR);
+                picture = copy.texture;
+            }
+            else ReleasePicture(true);
+            state.framebuffer(draw, 0);
+            state.framebuffer(read, 0);
+            glReadBuffer(buffer);
+            state.framebuffer(read, prior);
+            glBindTexture(GL_TEXTURE_2D, texture);
+            if (scissor) glEnable(GL_SCISSOR_TEST);
+        }
     };
 }
 #endif

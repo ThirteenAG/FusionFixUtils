@@ -75,7 +75,8 @@ state without deleting object names in a different context.
 For Vulkan, compile `imgui_impl_vulkan.cpp` with `IMGUI_IMPL_VULKAN_NO_PROTOTYPES` and include
 the Vulkan headers in `overlay/vulkan-headers` (add that folder to the include directories). No SDK or loader
 import library is required. Fill `VulkanOverlay::Target` from the graphics queue and swapchain creation
-calls and the actual image list. Resolve device functions through vkGetDeviceProcAddr and fall back to
+calls and the actual image list. Set `Target::usage` to the original `imageUsage`. The framed view
+requires `VK_IMAGE_USAGE_TRANSFER_SRC_BIT`. Leave the game's usage unchanged. Resolve device functions through vkGetDeviceProcAddr and fall back to
 vkGetInstanceProcAddr for instance functions. Use one unprotected color-attachment swapchain with
 the same graphics and present queue. Skip other presents.
 

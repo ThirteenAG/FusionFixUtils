@@ -1,10 +1,12 @@
-// The game beside the options: the undarkened right side, and its whole picture in a frame (D3D9 and D3D11).
+// The game beside the options: the undarkened right side, and its whole picture in a frame.
 // ASI_PICTURE_DUMP=<folder> keeps what was drawn as .bmp files.
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include "../overlay/OverlayD3D9.hpp"
 #include "../overlay/OverlayD3D11.hpp"
+#include "overlaypicture.h"
+#include "../overlay/OverlaySoftware.hpp"
 #include "check.h"
 #include <d3d11_1.h>
 #include <wrl/client.h>
@@ -16,10 +18,10 @@
 using Microsoft::WRL::ComPtr;
 void OpenLikeSupporter(asi_overlay::Overlay& overlay, const std::filesystem::path& file);
 
-namespace
+using namespace overlay_picture;
+
+namespace overlay_picture
 {
-    constexpr int Width = 1280, Height = 720;
-    using Image = std::vector<uint32_t>; // BGRX
 
     // The "game": red left, green right, with an alpha of zero as many games leave it
     Image Game()
@@ -193,4 +195,69 @@ TEST_CASE("overlay: the game beside the options, Direct3D 11")
         overlay.ShutdownRenderer();
         DestroyWindow(window);
     }
+}
+
+TEST_CASE("overlay: the game beside the options, software")
+{
+    HWND window = CreateWindowW(L"STATIC", L"", WS_POPUP, 0, 0, Width, Height, nullptr, nullptr, nullptr, nullptr);
+    asi_overlay::SoftwareOverlay overlay;
+    auto frame = [&]
+    {
+        auto image = Game();
+        overlay.Present(window, GetModuleHandleW(nullptr), image.data() + Width * (Height - 1), -Width * 4,
+            Width, Height, 0xff0000, 0xff00, 0xff);
+        CHECK(std::none_of(image.begin(), image.end(), [](auto c) { return c >> 24; }));
+        for (int y = 0; y < Height / 2; ++y)
+            std::swap_ranges(image.begin() + y * Width, image.begin() + (y + 1) * Width, image.begin() + (Height - 1 - y) * Width);
+        return image;
+    };
+    Check(overlay, "software", frame);
+    overlay.framed = true;
+    frame();
+    overlay.BeforeReset();
+    CHECK(Count(frame(), 0xC80000, Width / 2, Width) > 0);
+    std::vector<uint16_t> rgb565(Width * Height);
+    for (int i = 0; i < Width * Height; ++i) rgb565[i] = i % Width < Width / 2 ? 0xf800 : 0x07e0;
+    overlay.Present(window, GetModuleHandleW(nullptr), rgb565.data(), Width * 2, Width, Height, 0xf800, 0x7e0, 0x1f);
+    CHECK(std::count(rgb565.begin(), rgb565.end(), 0xf800) > Width * Height / 30);
+    CHECK(std::count(rgb565.begin(), rgb565.end(), 0x07e0) > Width * Height / 30);
+    overlay.SetOpen(false);
+    CHECK(frame() == Game());
+    CHECK(overlay.picture == ImTextureID_Invalid);
+    overlay.ShutdownRenderer();
+    DestroyWindow(window);
+}
+
+TEST_CASE("overlay: the game beside the options, Direct3D 12")
+{
+    overlay_picture::Direct3D12();
+}
+
+TEST_CASE("overlay: the game beside the options, Direct3D 6")
+{
+    overlay_picture::Direct3D6();
+}
+
+TEST_CASE("overlay: the game beside the options, Direct3D 7")
+{
+    overlay_picture::Direct3D7();
+}
+
+TEST_CASE("overlay: the game beside the options, Direct3D 8")
+{
+#ifdef _WIN64
+    std::printf("  no 64-bit Direct3D 8 runtime, skipped\n");
+#else
+    overlay_picture::Direct3D8();
+#endif
+}
+
+TEST_CASE("overlay: the game beside the options, OpenGL")
+{
+    overlay_picture::OpenGL();
+}
+
+TEST_CASE("overlay: the game beside the options, Vulkan")
+{
+    overlay_picture::VulkanFrames();
 }

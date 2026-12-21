@@ -2,6 +2,7 @@
 #define VK_USE_PLATFORM_WIN32_KHR
 #include "../overlay/OverlayVulkan.hpp"
 #include "check.h"
+#include "overlaypicture.h"
 
 namespace
 {
@@ -69,6 +70,7 @@ namespace
         PFN_vkBeginCommandBuffer BeginCommandBuffer{};
         PFN_vkCmdPipelineBarrier CmdPipelineBarrier{};
         PFN_vkCmdClearColorImage CmdClearColorImage{};
+        PFN_vkCmdCopyBufferToImage CmdCopyBufferToImage{};
         PFN_vkCmdCopyImageToBuffer CmdCopyImageToBuffer{};
         PFN_vkEndCommandBuffer EndCommandBuffer{};
         PFN_vkQueueSubmit QueueSubmit{};
@@ -211,6 +213,7 @@ namespace
             DEVICE(BeginCommandBuffer);
             DEVICE(CmdPipelineBarrier);
             DEVICE(CmdClearColorImage);
+            DEVICE(CmdCopyBufferToImage);
             DEVICE(CmdCopyImageToBuffer);
             DEVICE(EndCommandBuffer);
             DEVICE(QueueSubmit);
@@ -263,7 +266,7 @@ namespace
             REQUIRE(!QueueWaitIdle(queue));
         }
 
-        size_t Frame(VkFormat format, bool open)
+        size_t Frame(VkFormat format, bool open, overlay_picture::Image* image = nullptr, VkImageUsageFlags usage = 0)
         {
             uint32_t i{};
             auto acquire = AcquireNextImageKHR(device, chain, UINT64_MAX, ready, VK_NULL_HANDLE, &i);
@@ -279,7 +282,19 @@ namespace
             };
             transition();
             VkClearColorValue black{};
-            CmdClearColorImage(cmd, images[i], barrier.newLayout, &black, 1, &barrier.subresourceRange);
+            bool rgba = format == VK_FORMAT_R8G8B8A8_UNORM || format == VK_FORMAT_R8G8B8A8_SRGB;
+            if (image)
+            {
+                void* data{};
+                REQUIRE(!MapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &data));
+                auto pixels = static_cast<unsigned*>(data);
+                for (unsigned j = 0; j < extent.width * extent.height; ++j)
+                    pixels[j] = j % extent.width < extent.width / 2 ? (rgba ? 0xc8 : 0xc80000) : 0xc800;
+                UnmapMemory(device, memory);
+                VkBufferImageCopy upload{ 0, 0, 0, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 }, {}, { extent.width, extent.height, 1 } };
+                CmdCopyBufferToImage(cmd, buffer, images[i], barrier.newLayout, 1, &upload);
+            }
+            else CmdClearColorImage(cmd, images[i], barrier.newLayout, &black, 1, &barrier.subresourceRange);
             barrier.oldLayout = barrier.newLayout;
             barrier.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
@@ -287,8 +302,8 @@ namespace
             transition();
             Submit(ready, rendered);
 
-            asi_overlay::VulkanOverlay::Target target{ instance, physical, device, queue, family, chain, format, extent, images, Load, this };
-            overlay.SetOpen(open);
+            asi_overlay::VulkanOverlay::Target target{ instance, physical, device, queue, family, chain, format, extent, images, Load, this, usage };
+            if (!image) overlay.SetOpen(open);
             submissions = recordings = 0;
             CHECK(!overlay.Present(hwnd, GetModuleHandleW(nullptr), target, i, { &rendered, 1 }, VK_NULL_HANDLE));
             CHECK(!submissions && !recordings);
@@ -317,13 +332,19 @@ namespace
             REQUIRE(!MapMemory(device, memory, 0, VK_WHOLE_SIZE, 0, &ptr));
             auto pixels = static_cast<unsigned*>(ptr);
             size_t drawn = std::count_if(pixels, pixels + extent.width * extent.height, [](unsigned c) { return c & 0xffffff; });
+            if (image)
+            {
+                image->assign(pixels, pixels + extent.width * extent.height);
+                if (rgba)
+                    for (auto& c : *image) c = ((c & 255) << 16) | (c & 0xff00) | ((c >> 16) & 255);
+            }
             UnmapMemory(device, memory);
             return drawn;
         }
 
-        void Run(bool resize, bool srgb)
+        void Run(bool resize, bool srgb, bool pictures = false)
         {
-            SetWindowPos(hwnd, nullptr, 0, 0, resize ? 800 : 960, resize ? 600 : 540, SWP_NOZORDER | SWP_NOACTIVATE);
+            SetWindowPos(hwnd, nullptr, 0, 0, pictures ? 1280 : resize ? 800 : 960, pictures ? 720 : resize ? 600 : 540, SWP_NOZORDER | SWP_NOACTIVATE);
             VkSurfaceCapabilitiesKHR caps{};
             REQUIRE(!GetPhysicalDeviceSurfaceCapabilitiesKHR(physical, surface, &caps));
             extent = caps.currentExtent;
@@ -353,7 +374,7 @@ namespace
             images.resize(count);
             REQUIRE(!GetSwapchainImagesKHR(device, chain, &count, images.data()));
             VkBufferCreateInfo read{ VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO, nullptr, 0, extent.width * extent.height * 4u,
-                VK_BUFFER_USAGE_TRANSFER_DST_BIT, VK_SHARING_MODE_EXCLUSIVE };
+                VK_BUFFER_USAGE_TRANSFER_DST_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VK_SHARING_MODE_EXCLUSIVE };
             REQUIRE(!CreateBuffer(device, &read, nullptr, &buffer));
             VkMemoryRequirements req{};
             GetBufferMemoryRequirements(device, buffer, &req);
@@ -367,10 +388,39 @@ namespace
             VkMemoryAllocateInfo alloc{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, type };
             REQUIRE(!AllocateMemory(device, &alloc, nullptr, &memory));
             REQUIRE(!BindBufferMemory(device, buffer, memory, 0));
-            if (!resize) CHECK(Frame(found->format, false) == 0);
-            Frame(found->format, true);
-            for (unsigned i = 0; i <= count; ++i) CHECK(Frame(found->format, true) > 10000);
-            if (srgb) CHECK(Frame(found->format, false) == 0);
+            if (pictures)
+            {
+                REQUIRE(extent.width == overlay_picture::Width && extent.height == overlay_picture::Height);
+                auto usage = ci.imageUsage;
+                auto frame = [&]
+                {
+                    overlay_picture::Image image;
+                    Frame(found->format, overlay.IsOpen(), &image, usage);
+                    return image;
+                };
+                overlay_picture::Check(overlay, srgb ? "vk-srgb" : "vk", frame);
+                overlay.framed = true;
+                frame();
+                usage &= ~VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+                auto fallback = frame();
+                CHECK(overlay.picture == ImTextureID_Invalid);
+                CHECK(std::none_of(fallback.begin(), fallback.end(), [](unsigned c) { return (c & 0xffffff) == 0xc80000; }));
+                usage = ci.imageUsage;
+                frame();
+                overlay.BeforeReset();
+                frame();
+                overlay.SetOpen(false);
+                frame();
+                CHECK(overlay.picture == ImTextureID_Invalid);
+                overlay.framed = false;
+            }
+            else
+            {
+                if (!resize) CHECK(Frame(found->format, false) == 0);
+                Frame(found->format, true);
+                for (unsigned i = 0; i <= count; ++i) CHECK(Frame(found->format, true) > 10000);
+                if (srgb) CHECK(Frame(found->format, false) == 0);
+            }
             overlay.BeforeReset();
             DestroyBuffer(device, buffer, nullptr);
             FreeMemory(device, memory, nullptr);
@@ -397,6 +447,24 @@ TEST_CASE("overlay: Vulkan present waits, resize, format and device changes")
         CHECK(!v.overlay.context);
         v.Open();
         v.Run(false, false);
+        v.Close();
+    }
+    CHECK(errors == 0);
+}
+
+void overlay_picture::VulkanFrames()
+{
+    errors = 0;
+    {
+        Vulkan v;
+        if (!v.Start())
+        {
+            std::printf("  no Vulkan graphics/present device, skipped\n");
+            return;
+        }
+        v.Open();
+        v.Run(false, false, true);
+        v.Run(true, true, true);
         v.Close();
     }
     CHECK(errors == 0);

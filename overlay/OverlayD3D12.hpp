@@ -38,6 +38,7 @@ namespace asi_overlay
             if (context && window != chainDesc.OutputWindow) StopOverlay();
             if (!Initialize(chainDesc.OutputWindow, module)) return;
             Scope scope(*this);
+            if (copy && !WantsPicture()) ReleasePicture();
             if (!IsOpen()) return;
 
             // No retained back buffer: ResizeBuffers does not depend on closing the overlay
@@ -108,6 +109,7 @@ namespace asi_overlay
             // A removed device completes every fence, so this never waits for a lost one
             if (!fence || fence->GetCompletedValue() >= value) return;
             if (SUCCEEDED(fence->SetEventOnCompletion(value, fenceEvent))) WaitForSingleObject(fenceEvent, INFINITE);
+            else fence->SetEventOnCompletion(value, nullptr);
         }
 
         bool StartRenderer(DXGI_FORMAT backBuffer)
@@ -155,11 +157,67 @@ namespace asi_overlay
             return started = true;
         }
 
+        ID3D12Resource* copy = nullptr;
+
+        void ReleasePicture()
+        {
+            Wait(fenceValue);
+            Release(copy);
+            textureUsed.back() = false;
+            picture = ImTextureID_Invalid;
+        }
+
+        void CopyPicture(ID3D12Resource* target, const D3D12_RESOURCE_DESC& desc)
+        {
+            if (copy)
+            {
+                auto old = copy->GetDesc();
+                if (old.Width != desc.Width || old.Height != desc.Height) ReleasePicture();
+            }
+            if (!copy)
+            {
+                if (textureUsed.back()) return;
+                D3D12_HEAP_PROPERTIES heap{ D3D12_HEAP_TYPE_DEFAULT };
+                D3D12_RESOURCE_DESC image{ D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, desc.Width, desc.Height, 1, 1,
+                    desc.Format, { 1, 0 }, D3D12_TEXTURE_LAYOUT_UNKNOWN };
+                if (FAILED(device->CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &image,
+                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, nullptr, IID_PPV_ARGS(&copy)))) return;
+                textureUsed.back() = true;
+                auto handle = textures->GetCPUDescriptorHandleForHeapStart();
+                auto offset = (TextureCount - 1) * textureStep;
+                handle.ptr += offset;
+                D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+                srv.Format = desc.Format;
+                srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
+                srv.Texture2D.MipLevels = 1;
+                srv.Shader4ComponentMapping = D3D12_ENCODE_SHADER_4_COMPONENT_MAPPING(0, 1, 2, D3D12_SHADER_COMPONENT_MAPPING_FORCE_VALUE_1);
+                device->CreateShaderResourceView(copy, &srv, handle);
+                picture = textures->GetGPUDescriptorHandleForHeapStart().ptr + offset;
+            }
+            bool resolve = desc.SampleDesc.Count > 1;
+            D3D12_RESOURCE_BARRIER barriers[2]{};
+            barriers[0].Transition = { target, 0, D3D12_RESOURCE_STATE_PRESENT,
+                resolve ? D3D12_RESOURCE_STATE_RESOLVE_SOURCE : D3D12_RESOURCE_STATE_COPY_SOURCE };
+            barriers[1].Transition = { copy, 0, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                resolve ? D3D12_RESOURCE_STATE_RESOLVE_DEST : D3D12_RESOURCE_STATE_COPY_DEST };
+            list->ResourceBarrier(2, barriers);
+            if (resolve) list->ResolveSubresource(copy, 0, target, 0, desc.Format);
+            else
+            {
+                D3D12_TEXTURE_COPY_LOCATION to{ copy, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+                D3D12_TEXTURE_COPY_LOCATION from{ target, D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX };
+                list->CopyTextureRegion(&to, 0, 0, 0, &from, nullptr);
+            }
+            for (auto& barrier : barriers) std::swap(barrier.Transition.StateBefore, barrier.Transition.StateAfter);
+            list->ResourceBarrier(2, barriers);
+        }
+
         void Draw(ID3D12Resource* target, const D3D12_RESOURCE_DESC& desc)
         {
             auto& slot = frames[frame];
             Wait(slot.fence);
             if (FAILED(slot.allocator->Reset()) || FAILED(list->Reset(slot.allocator, nullptr))) return;
+            if (WantsPicture()) CopyPicture(target, desc);
             auto view = targets->GetCPUDescriptorHandleForHeapStart();
             device->CreateRenderTargetView(target, nullptr, view); // read when recorded, so one descriptor is enough
             D3D12_RESOURCE_BARRIER barrier{};
@@ -201,6 +259,7 @@ namespace asi_overlay
         {
             if (!started) return;
             Wait(fenceValue);
+            if (copy) ReleasePicture();
             ImGui_ImplDX12_Shutdown();
             ReleaseObjects();
         }

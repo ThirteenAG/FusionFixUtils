@@ -26,19 +26,30 @@ namespace asi_overlay
                 io.BackendRendererName = "OverlaySoftware";
                 io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures | ImGuiBackendFlags_RendererHasVtxOffset;
             }
+            if (copy.Pixels && !WantsPicture()) BeforeReset();
             if (!IsOpen() || !bits || width <= 0 || height <= 0 || !red || !green || !blue) return;
             Scope scope(*this);
+            if (WantsPicture())
+            {
+                if ((red | green | blue) > 65535) CopyPicture<uint32_t>(bits, pitch, width, height, red, green, blue);
+                else CopyPicture<uint16_t>(bits, pitch, width, height, red, green, blue);
+            }
             NewFrame();
             auto data = ImGui::GetDrawData();
             ScaleD3D9DrawData(data, float(width), float(height));
             Draw(data, bits, pitch, width, height, red, green, blue);
         }
 
-        void BeforeReset() {}
+        void BeforeReset()
+        {
+            copy.DestroyPixels();
+            picture = ImTextureID_Invalid;
+        }
         void ShutdownRenderer()
         {
             if (!context) return;
             Scope scope(*this);
+            BeforeReset();
             for (auto texture : ImGui::GetPlatformIO().Textures)
             {
                 texture->SetTexID(ImTextureID_Invalid);
@@ -81,6 +92,44 @@ namespace asi_overlay
             explicit Channel(unsigned m) : mask(m), shift(std::countr_zero(m)), drop(8 - std::popcount(m)) {}
             unsigned Pack(unsigned value) const { return ((value & 255) >> drop) << shift; }
         };
+
+        ImTextureData copy;
+
+        template<class Pixel>
+        void CopyPicture(void* bits, int pitch, int width, int height, unsigned r, unsigned g, unsigned b)
+        {
+            int w = std::max(1, width / 2), h = std::max(1, height / 2);
+            if (!copy.Pixels || copy.Width != w || copy.Height != h)
+            {
+                BeforeReset();
+                if (size_t(w) > SIZE_MAX / 4 / h) return;
+                copy.Pixels = static_cast<unsigned char*>(IM_ALLOC(size_t(w) * h * 4));
+                if (!copy.Pixels) return;
+                copy.Width = w;
+                copy.Height = h;
+                copy.BytesPerPixel = 4;
+            }
+            Channel red(r), green(g), blue(b);
+            auto out = reinterpret_cast<unsigned*>(copy.Pixels);
+            for (int y = 0; y < h; ++y)
+            {
+                auto a = reinterpret_cast<const Pixel*>(static_cast<BYTE*>(bits) + ptrdiff_t(2 * y) * pitch);
+                auto btm = height > 1 ? reinterpret_cast<const Pixel*>(reinterpret_cast<const BYTE*>(a) + pitch) : a;
+                for (int x = 0; x < w; ++x)
+                {
+                    int i = 2 * x, j = width > 1 ? i + 1 : i;
+                    auto average = [&](Channel c)
+                    {
+                        unsigned sum = ((a[i] & c.mask) >> c.shift) + ((a[j] & c.mask) >> c.shift) +
+                            ((btm[i] & c.mask) >> c.shift) + ((btm[j] & c.mask) >> c.shift);
+                        unsigned maxValue = c.mask >> c.shift;
+                        return (sum * 255 + 2 * maxValue) / (4 * maxValue);
+                    };
+                    *out++ = 0xff000000 | average(red) | (average(green) << 8) | (average(blue) << 16);
+                }
+            }
+            picture = ImTextureID(uintptr_t(&copy));
+        }
 
         struct Target
         {

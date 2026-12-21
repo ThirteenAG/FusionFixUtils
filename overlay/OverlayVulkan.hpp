@@ -30,6 +30,7 @@ namespace asi_overlay
             std::span<const VkImage> images;
             PFN_vkVoidFunction (*load)(const char*, void*);
             void* user;
+            VkImageUsageFlags usage{}; // VkSwapchainCreateInfoKHR::imageUsage
         };
 
         VkSemaphore Present(HWND hwnd, HMODULE module, const Target& t, uint32_t index,
@@ -41,6 +42,11 @@ namespace asi_overlay
             if (!Initialize(hwnd, module)) return VK_NULL_HANDLE;
             device = t.device;
             Scope scope(*this);
+            if (copy && (!WantsPicture() || !(t.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)))
+            {
+                QueueWaitIdle(queue);
+                ReleasePicture();
+            }
             if (!IsOpen()) return VK_NULL_HANDLE;
             if (started && (chain != t.chain || queue != t.queue || format != t.format ||
                 extent.width != t.extent.width || extent.height != t.extent.height || frames.size() != t.images.size() ||
@@ -53,7 +59,7 @@ namespace asi_overlay
             RECT area{};
             if (!GetClientRect(hwnd, &area) || !area.right || !area.bottom) return VK_NULL_HANDLE;
             auto& frame = frames[index];
-            if (!Draw(frame, waits))
+            if (!Draw(t, frame, waits))
             {
                 Release();
                 return VK_NULL_HANDLE;
@@ -231,7 +237,117 @@ namespace asi_overlay
                 }
         }
 
-        bool Draw(Frame& f, std::span<const VkSemaphore> waits)
+        VkImage copy{};
+        VkDeviceMemory memory{};
+        VkImageView copyView{};
+        VkDescriptorSet descriptor{};
+        VkExtent3D size{};
+        bool scale{};
+        PFN_vkDestroyImage DestroyImage{};
+        PFN_vkFreeMemory FreeMemory{};
+        PFN_vkCmdPipelineBarrier CmdPipelineBarrier{};
+        PFN_vkCmdBlitImage CmdBlitImage{};
+        PFN_vkCmdCopyImage CmdCopyImage{};
+
+        void ReleasePicture()
+        {
+            if (descriptor) ImGui_ImplVulkan_RemoveTexture(descriptor);
+            if (copyView) DestroyImageView(device, copyView, nullptr);
+            if (copy) DestroyImage(device, copy, nullptr);
+            if (memory) FreeMemory(device, memory, nullptr);
+            descriptor = VK_NULL_HANDLE;
+            copyView = VK_NULL_HANDLE;
+            copy = VK_NULL_HANDLE;
+            memory = VK_NULL_HANDLE;
+            picture = ImTextureID_Invalid;
+        }
+
+        bool CreatePicture(const Target& t)
+        {
+#define ASI_VK_PICTURE(name) reinterpret_cast<PFN_vk##name>(t.load("vk" #name, t.user))
+            auto properties = ASI_VK_PICTURE(GetPhysicalDeviceFormatProperties);
+            auto types = ASI_VK_PICTURE(GetPhysicalDeviceMemoryProperties);
+            auto create = ASI_VK_PICTURE(CreateImage);
+            auto requirements = ASI_VK_PICTURE(GetImageMemoryRequirements);
+            auto allocate = ASI_VK_PICTURE(AllocateMemory);
+            auto bind = ASI_VK_PICTURE(BindImageMemory);
+            DestroyImage = ASI_VK_PICTURE(DestroyImage);
+            FreeMemory = ASI_VK_PICTURE(FreeMemory);
+            CmdPipelineBarrier = ASI_VK_PICTURE(CmdPipelineBarrier);
+            CmdBlitImage = ASI_VK_PICTURE(CmdBlitImage);
+            CmdCopyImage = ASI_VK_PICTURE(CmdCopyImage);
+#undef ASI_VK_PICTURE
+            if (!properties || !types || !create || !requirements || !allocate || !bind ||
+                !DestroyImage || !FreeMemory || !CmdPipelineBarrier || !CmdCopyImage) return false;
+            VkFormatProperties props{};
+            properties(t.physical, format, &props);
+            constexpr auto sampling = VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+            if ((props.optimalTilingFeatures & sampling) != sampling) return false;
+            constexpr auto blit = VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+            scale = CmdBlitImage && (props.optimalTilingFeatures & blit) == blit;
+            size = { extent.width, extent.height, 1 };
+            if (scale) size = { std::max(1u, extent.width / 2), std::max(1u, extent.height / 2), 1 };
+            VkImageCreateInfo image{ VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO, nullptr, 0, VK_IMAGE_TYPE_2D, format,
+                size, 1, 1, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_OPTIMAL, VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT };
+            if (create(device, &image, nullptr, &copy)) return false;
+            VkMemoryRequirements req{};
+            requirements(device, copy, &req);
+            VkPhysicalDeviceMemoryProperties heaps{};
+            types(t.physical, &heaps);
+            uint32_t type = 0;
+            while (type < heaps.memoryTypeCount && (!(req.memoryTypeBits & (1u << type)) ||
+                !(heaps.memoryTypes[type].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT))) ++type;
+            if (type == heaps.memoryTypeCount) return false;
+            VkMemoryAllocateInfo alloc{ VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO, nullptr, req.size, type };
+            if (allocate(device, &alloc, nullptr, &memory) || bind(device, copy, memory, 0)) return false;
+            VkImageViewCreateInfo view{ VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO, nullptr, 0, copy,
+                VK_IMAGE_VIEW_TYPE_2D, format, {}, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } };
+            view.components.a = VK_COMPONENT_SWIZZLE_ONE;
+            if (CreateImageView(device, &view, nullptr, &copyView)) return false;
+            descriptor = ImGui_ImplVulkan_AddTexture(copyView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+            return descriptor != VK_NULL_HANDLE;
+        }
+
+        void CopyPicture(const Target& t, Frame& f)
+        {
+            if (!copy && !CreatePicture(t)) return ReleasePicture();
+            // The previous draw must finish sampling before this queue overwrites the copy.
+            VkImageMemoryBarrier barriers[]{
+                { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, VK_ACCESS_MEMORY_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT,
+                    VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_QUEUE_FAMILY_IGNORED,
+                    VK_QUEUE_FAMILY_IGNORED, f.image, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } },
+                { VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER, nullptr, VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_QUEUE_FAMILY_IGNORED,
+                    VK_QUEUE_FAMILY_IGNORED, copy, { VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1 } }
+            };
+            CmdPipelineBarrier(f.cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                0, 0, nullptr, 0, nullptr, 2, barriers);
+            VkImageSubresourceLayers layer{ VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1 };
+            if (scale)
+            {
+                VkImageBlit region{ layer, { {}, { int(extent.width), int(extent.height), 1 } },
+                    layer, { {}, { int(size.width), int(size.height), 1 } } };
+                CmdBlitImage(f.cmd, f.image, barriers[0].newLayout, copy, barriers[1].newLayout, 1, &region, VK_FILTER_LINEAR);
+            }
+            else
+            {
+                VkImageCopy region{ layer, {}, layer, {}, size };
+                CmdCopyImage(f.cmd, f.image, barriers[0].newLayout, copy, barriers[1].newLayout, 1, &region);
+            }
+            for (auto& b : barriers)
+            {
+                std::swap(b.oldLayout, b.newLayout);
+                std::swap(b.srcAccessMask, b.dstAccessMask);
+            }
+            barriers[0].dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+            barriers[1].newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            CmdPipelineBarrier(f.cmd, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                0, 0, nullptr, 0, nullptr, 2, barriers);
+            picture = ImTextureID(descriptor);
+        }
+
+        bool Draw(const Target& t, Frame& f, std::span<const VkSemaphore> waits)
         {
             // ImGui cycles vertex buffers in submission order, independent of acquisition order.
             auto& prior = buffers[next];
@@ -239,6 +355,7 @@ namespace asi_overlay
                 (prior && prior != f.fence && WaitForFences(device, 1, &prior, VK_TRUE, UINT64_MAX))) return false;
             VkCommandBufferBeginInfo begin{ VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO, nullptr, VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT };
             if (ResetCommandBuffer(f.cmd, 0) || BeginCommandBuffer(f.cmd, &begin)) return false;
+            if (WantsPicture() && (t.usage & VK_IMAGE_USAGE_TRANSFER_SRC_BIT)) CopyPicture(t, f);
             ImGui_ImplVulkan_NewFrame();
             NewFrame(float(extent.width), float(extent.height), true);
             auto data = ImGui::GetDrawData();
@@ -263,6 +380,7 @@ namespace asi_overlay
             if (started)
             {
                 QueueWaitIdle(queue);
+                ReleasePicture();
                 ImGui_ImplVulkan_Shutdown();
             }
             if (pool) DestroyCommandPool(device, pool, nullptr);

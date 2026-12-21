@@ -6,6 +6,7 @@
 #include <d3d12sdklayers.h>
 #include "../overlay/OverlayD3D12.hpp"
 #include "check.h"
+#include "overlaypicture.h"
 #include <wrl/client.h>
 
 using Microsoft::WRL::ComPtr;
@@ -51,7 +52,7 @@ namespace
             fence->SetEventOnCompletion(value, nullptr);
         }
         // Pixels that aren't black after the overlay's Present. The last frame's back buffer is cleared first.
-        size_t Frame(asi_overlay::D3D12Overlay& overlay)
+        size_t Frame(asi_overlay::D3D12Overlay& overlay, overlay_picture::Image* image = nullptr)
         {
             ComPtr<ID3D12Resource> target;
             chain->GetBuffer(chain->GetCurrentBackBufferIndex(), IID_PPV_ARGS(&target));
@@ -66,6 +67,13 @@ namespace
                 Transition(target.Get(), D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_RENDER_TARGET);
                 float black[4]{};
                 list->ClearRenderTargetView(view, black, 0, nullptr);
+                if (image)
+                {
+                    float red[]{ 200 / 255.f, 0, 0, 0 }, green[]{ 0, 200 / 255.f, 0, 0 };
+                    D3D12_RECT right{ LONG(desc.Width / 2), 0, LONG(desc.Width), LONG(desc.Height) };
+                    list->ClearRenderTargetView(view, red, 0, nullptr);
+                    list->ClearRenderTargetView(view, green, 1, &right);
+                }
                 Transition(target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
             });
             overlay.Present(chain.Get(), GetModuleHandleW(nullptr));
@@ -92,7 +100,11 @@ namespace
             {
                 for (UINT y = 0; y < desc.Height; ++y)
                     for (UINT x = 0; x < UINT(desc.Width); ++x)
-                        drawn += (reinterpret_cast<const uint32_t*>(data + y * layout.Footprint.RowPitch)[x] & 0xFFFFFF) != 0;
+                    {
+                        auto c = reinterpret_cast<const uint32_t*>(data + y * layout.Footprint.RowPitch)[x];
+                        drawn += (c & 0xFFFFFF) != 0;
+                        if (image) image->push_back((c & 0xff00) | ((c & 255) << 16) | ((c >> 16) & 255));
+                    }
                 read->Unmap(0, nullptr);
             }
             chain->Present(0, 0);
@@ -177,6 +189,41 @@ TEST_CASE("overlay: D3D12 frames, resize, format and queue changes")
     CHECK(renderer.Frame(overlay) > 10000);
     overlay.ShutdownRenderer();
     CHECK(!overlay.context);
+    CHECK(renderer.Errors() == 0);
+    DestroyWindow(renderer.window);
+}
+
+void overlay_picture::Direct3D12()
+{
+    Renderer renderer;
+    if (!renderer.Start())
+    {
+        std::printf("  no Direct3D 12 device, skipped\n");
+        DestroyWindow(renderer.window);
+        return;
+    }
+    renderer.Errors();
+    asi_overlay::D3D12Overlay overlay;
+    REQUIRE(overlay.SetQueue(renderer.queue.Get()));
+    auto frame = [&]
+    {
+        Image image;
+        renderer.Frame(overlay, &image);
+        REQUIRE(image.size() == Width * Height);
+        return image;
+    };
+    Check(overlay, "d3d12", frame);
+    overlay.framed = true;
+    frame();
+    REQUIRE(SUCCEEDED(renderer.chain->ResizeBuffers(3, 960, 540, DXGI_FORMAT_R8G8B8A8_UNORM, 0)));
+    CHECK(renderer.Frame(overlay) > 10000);
+    REQUIRE(SUCCEEDED(renderer.chain->ResizeBuffers(2, Width, Height, DXGI_FORMAT_R8G8B8A8_UNORM, 0)));
+    frame();
+    CHECK(overlay.picture != ImTextureID_Invalid);
+    overlay.SetOpen(false);
+    frame();
+    CHECK(overlay.picture == ImTextureID_Invalid);
+    overlay.ShutdownRenderer();
     CHECK(renderer.Errors() == 0);
     DestroyWindow(renderer.window);
 }

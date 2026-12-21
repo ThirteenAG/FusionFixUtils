@@ -8,6 +8,7 @@
 #include <wrl/client.h>
 #include "OverlaySoftware.hpp"
 #include <map>
+#include "DirectDrawPicture.hpp"
 
 namespace asi_overlay
 {
@@ -24,6 +25,13 @@ namespace asi_overlay
         Ptr<IDirectDraw7> draw;
         DDPIXELFORMAT format{};
         int limitX{}, limitY{};
+        DirectDrawPicture<IDirectDrawSurface7> copy;
+
+        void ReleasePicture()
+        {
+            copy.surface.Reset();
+            picture = ImTextureID_Invalid;
+        }
 
         static HRESULT CALLBACK Format(DDPIXELFORMAT* f, void* context)
         {
@@ -149,9 +157,13 @@ namespace asi_overlay
                         continue;
                     }
                     if (!cmd.ElemCount) continue;
-                    auto image = images.find(reinterpret_cast<ImTextureData*>(uintptr_t(cmd.GetTexID())));
-                    if (image == images.end()) continue;
-                    device->SetTexture(0, image->second.surface.Get());
+                    if (cmd.GetTexID() == picture) device->SetTexture(0, copy.surface.Get());
+                    else
+                    {
+                        auto image = images.find(reinterpret_cast<ImTextureData*>(uintptr_t(cmd.GetTexID())));
+                        if (image == images.end()) continue;
+                        device->SetTexture(0, image->second.surface.Get());
+                    }
                     auto rect = cmd.ClipRect;
                     auto origin = data->DisplayPos;
                     for (unsigned i = 0; i + 2 < cmd.ElemCount; i += 3)
@@ -202,6 +214,8 @@ namespace asi_overlay
 
         void BeforeReset()
         {
+            ReleasePicture();
+            SoftwareOverlay::BeforeReset();
             images.clear();
             draw.Reset();
             device.Reset();
@@ -217,6 +231,7 @@ namespace asi_overlay
         bool Present(HWND hwnd, HMODULE module, IDirect3DDevice7* current)
         {
             SoftwareOverlay::Present(hwnd, module, nullptr, 0, 0, 0, 0, 0, 0);
+            if (copy.surface && !WantsPicture()) ReleasePicture();
             if (!current || !context || !IsOpen())
             {
                 if (device) BeforeReset();
@@ -237,7 +252,15 @@ namespace asi_overlay
                 auto& platform = ImGui::GetPlatformIO();
                 limitX = platform.Renderer_TextureMaxWidth = int(std::min<DWORD>(caps.dwMaxTextureWidth, 4096));
                 limitY = platform.Renderer_TextureMaxHeight = int(std::min<DWORD>(caps.dwMaxTextureHeight, 4096));
+                copy.Limits(caps);
                 device = current;
+            }
+            if (WantsPicture())
+            {
+                SoftwareOverlay::BeforeReset();
+                if (copy.Copy(draw.Get(), target.Get(), desc, limitX, limitY))
+                    picture = ImTextureID(uintptr_t(copy.surface.Get()));
+                else ReleasePicture();
             }
             NewFrame();
             auto data = ImGui::GetDrawData();
