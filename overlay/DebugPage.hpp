@@ -51,8 +51,19 @@ namespace asi_debug
             if (ui.Percent("Mouse sensitivity", sensitivity, 0.1f, 4.0f))
                 FreeCamera::sensitivity = sensitivity * normalSensitivity;
             if (FreeCamera::HasFov())
-                ui.Slider("Field of view", FreeCamera::fov, 0.0f, 120.0f, 1.0f,
-                    FreeCamera::fov > 0.0f ? std::to_string(std::lround(FreeCamera::fov)) + " degrees" : "Same as the game", "All the way left keeps the game's field of view.");
+            {
+                constexpr float same = 9.0f; // the slider's left end
+                const bool own = FreeCamera::fov > 0.0f;
+                float fov = own ? FreeCamera::fov : same;
+                if (ui.Slider("Field of view", fov, same, 120.0f, 1.0f,
+                    own ? std::to_string(std::lround(fov)) + " degrees" : "Same as the game", "All the way left keeps the game's field of view."))
+                {
+                    // The first step starts at the game's angle, not at the slider's end
+                    if (!own && fov == same + 1.0f && FreeCamera::GameFov() > fov)
+                        fov = std::min(std::round(FreeCamera::GameFov()), 120.0f);
+                    FreeCamera::fov = fov > same ? fov : 0.0f;
+                }
+            }
             ui.Toggle("Invert look", FreeCamera::invertY);
             bool pass = FreeCamera::PassesInput();
             if (ui.Toggle("Game keeps input", pass, "The game still sees keys, mouse and pad while the camera flies."))
