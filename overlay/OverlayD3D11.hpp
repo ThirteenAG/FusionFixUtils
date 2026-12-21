@@ -40,6 +40,7 @@ namespace asi_overlay
             ID3D11RenderTargetView* target = nullptr;
             D3D11_TEXTURE2D_DESC desc{}; texture->GetDesc(&desc);
             auto result = device->CreateRenderTargetView(texture, nullptr, &target);
+            if (SUCCEEDED(result)) CopyPicture(texture, desc);
             texture->Release();
             if (FAILED(result)) return;
             std::array<ID3D11RenderTargetView*, D3D11_SIMULTANEOUS_RENDER_TARGET_COUNT> oldTargets{};
@@ -78,6 +79,9 @@ namespace asi_overlay
             if (!device) return;
             Scope scope(*this);
             SetOpen(false);
+            ReleasePicture();
+            if (opaque) opaque->Release();
+            opaque = nullptr;
             ImGui_ImplDX11_Shutdown();
             if (scope.previous == context) scope.previous = nullptr;
             immediate->Release(); immediate = nullptr;
@@ -87,6 +91,64 @@ namespace asi_overlay
     private:
         ID3D11Device* device = nullptr;
         ID3D11DeviceContext* immediate = nullptr;
+        ID3D11Texture2D* copy = nullptr;
+        ID3D11ShaderResourceView* view = nullptr;
+        ID3D11ShaderResourceView* half = nullptr;
+        ID3D11BlendState* opaque = nullptr;
+
+        void ReleasePicture()
+        {
+            if (half) half->Release();
+            if (view) view->Release();
+            half = nullptr;
+            if (copy) copy->Release();
+            view = nullptr;
+            copy = nullptr;
+            picture = ImTextureID_Invalid;
+        }
+
+        // Drawn from the half size: the frame in the menu is smaller still
+        void CopyPicture(ID3D11Texture2D* source, const D3D11_TEXTURE2D_DESC& from)
+        {
+            if (!WantsPicture()) return ReleasePicture();
+            D3D11_TEXTURE2D_DESC to{};
+            if (copy) copy->GetDesc(&to);
+            if (to.Width != from.Width || to.Height != from.Height || to.Format != from.Format)
+            {
+                ReleasePicture();
+                to = {};
+                to.Width = from.Width;
+                to.Height = from.Height;
+                to.Format = from.Format;
+                to.MipLevels = from.Width > 1 && from.Height > 1 ? 2 : 1;
+                to.ArraySize = 1;
+                to.SampleDesc.Count = 1;
+                to.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+                to.MiscFlags = D3D11_RESOURCE_MISC_GENERATE_MIPS;
+                D3D11_SHADER_RESOURCE_VIEW_DESC last{};
+                last.Format = to.Format;
+                last.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
+                last.Texture2D = { to.MipLevels - 1, 1 };
+                if (FAILED(device->CreateTexture2D(&to, nullptr, &copy)) || FAILED(device->CreateShaderResourceView(copy, nullptr, &view)) ||
+                    FAILED(device->CreateShaderResourceView(copy, &last, &half)))
+                    return ReleasePicture();
+            }
+            if (!opaque)
+            {
+                D3D11_BLEND_DESC blend{};
+                blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+                if (FAILED(device->CreateBlendState(&blend, &opaque))) return ReleasePicture();
+                pictureOpaque = [](const ImDrawList*, const ImDrawCmd* command)
+                {
+                    auto self = static_cast<D3D11Overlay*>(static_cast<Overlay*>(command->UserCallbackData));
+                    self->immediate->OMSetBlendState(self->opaque, nullptr, 0xffffffff);
+                };
+            }
+            if (from.SampleDesc.Count > 1) immediate->ResolveSubresource(copy, 0, source, 0, from.Format);
+            else immediate->CopySubresourceRegion(copy, 0, 0, 0, 0, source, 0, nullptr);
+            immediate->GenerateMips(view);
+            picture = ImTextureID(uintptr_t(half));
+        }
     };
 }
 #endif

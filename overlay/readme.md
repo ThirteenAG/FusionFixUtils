@@ -32,6 +32,10 @@ The preset selector applies to its plugin. Presets and bulk resets show a list o
 Resets skip unavailable and file-only settings. The overlay reads saved choices from the file and sends
 edits through the plugin's runtime interface as described in [ASI Settings](../asi_settings/SPEC.md).
 
+The right side shows the running game: **View > Game beside the options** leaves it undarkened there, **Game in a
+frame** shows the whole picture in a frame above the description. Renderers without a copy of the frame always do
+the first; pages with details of their own keep the whole column for them.
+
 ## Debug builds only
 
 The overlay exists only in builds that define `ASI_OVERLAY`; the fixes define it for their Debug configurations and

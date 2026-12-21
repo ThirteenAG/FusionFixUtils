@@ -81,6 +81,16 @@ namespace
     }
 }
 
+// For the renderers' tests: an overlay that opens like a supporter's
+void OpenLikeSupporter(asi_overlay::Overlay& overlay, const std::filesystem::path& file)
+{
+    auto now = int64_t(std::time(nullptr));
+    Write(file, Sign(now - 86400, now + 34 * 86400));
+    overlay.supporterFile = file;
+    overlay.supporterKeys = TestKeys;
+    overlay.SetOpen(true);
+}
+
 TEST_CASE("overlay: without a valid supporter token the panel opens instead of the settings")
 {
     Window window;
@@ -225,6 +235,15 @@ TEST_CASE("overlay: without a valid supporter token the panel opens instead of t
         };
         overlay.NewFrame();
         overlay.NewFrame();
+        // The page opens on a section header; the compact view goes on to its first row
+        key(ImGuiKey_C, true);
+        CHECK(clipboard.empty());
+        key(ImGuiKey_H, false);
+        key(ImGuiKey_C, true);
+        CHECK(clipboard == "1.00, 2.00, 3.00");
+        key(ImGuiKey_Escape, false);
+        key(ImGuiKey_UpArrow, false);
+        clipboard.clear();
         for (int i = 0; i < 6 && clipboard.empty(); ++i)
         {
             key(ImGuiKey_C, true);

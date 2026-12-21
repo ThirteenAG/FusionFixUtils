@@ -348,6 +348,7 @@ namespace asi_overlay
             va_end(args);
         }
         // A collapsible section (open by default); draw its rows only when it returns true
+        static inline bool leaveHeader = false;
         static bool Section(const char* title)
         {
             auto p = ImGui::GetCursorScreenPos();
@@ -361,6 +362,12 @@ namespace asi_overlay
             ImGui::PushStyleColor(ImGuiCol_Text, ImGui::GetStyleColorVec4(ImGuiCol_TextDisabled));
             bool expanded = ImGui::CollapsingHeader(title, ImGuiTreeNodeFlags_DefaultOpen);
             ImGui::PopStyleColor(2);
+            // The compact view starts with a row: a header has nothing to change
+            if (leaveHeader && ImGui::IsItemFocused())
+            {
+                ImGui::SetKeyboardFocusHere();
+                ImGui::GetCurrentContext()->NavMoveFlags &= ~ImGuiNavMoveFlags_Activate; // select, don't start typing
+            }
             return expanded;
         }
         void Separator() { ImGui::Separator(); }
@@ -416,6 +423,8 @@ namespace asi_overlay
         bool hotkeyCtrl = true;     // the hotkey toggles only with Ctrl held
         std::string fallbackLanguage = "en";
         bool dark = true;
+        // The game beside the options: its whole picture in a frame (true) or as it is, on the undarkened right side
+        bool framed = false;
         // The overlay is a Supporter feature (Supporter.hpp): the token FusionFixHub keeps, checked at each open.
         // Builds with ASI_OVERLAY_NO_SUPPORTER_CHECK (development, automation) skip the check.
         std::filesystem::path supporterFile = supporter::DefaultFile();
@@ -761,7 +770,15 @@ namespace asi_overlay
             data->DisplayPos.x *= factor.x; data->DisplayPos.y *= factor.y;
         }
 
+        // The game's picture in the right column: the renderer copies the frame before NewFrame() while this is true
+        bool WantsPicture() const { return framed && !compact && open && supporterStatus == supporter::Status::Valid; }
+        // That copy, without alpha. Set pictureOpaque when the copy has alpha: a draw callback that turns blending off
+        ImTextureID picture = ImTextureID_Invalid;
+        ImDrawCallback pictureOpaque = nullptr;
+
     private:
+        // The undarkened area of the last frame: its left and top edge and the top of the text under it
+        ImVec4 opening{};
         std::recursive_mutex mutex;
         MessageGate gate{ mutex };
         std::atomic<bool> open = false;
@@ -1242,6 +1259,9 @@ namespace asi_overlay
                 if (ImGui::MenuItem("Expand all groups")) expandAll = true;
                 if (ImGui::MenuItem("Collapse all groups")) collapseAll = true;
                 ImGui::Separator();
+                if (ImGui::MenuItem("Game beside the options", nullptr, !framed)) framed = false;
+                if (ImGui::MenuItem("Game in a frame", nullptr, framed)) framed = true;
+                ImGui::Separator();
                 if (ImGui::MenuItem("Dark", nullptr, dark)) { dark = true; themeSet = true; }
                 if (ImGui::MenuItem("Light", nullptr, !dark)) { dark = false; themeSet = true; }
                 ImGui::EndMenu();
@@ -1333,6 +1353,66 @@ namespace asi_overlay
             return pressed;
         }
 
+        // The menu's background, faded out around the opening
+        void Backdrop(ImVec2 display, float f)
+        {
+            auto draw = ImGui::GetWindowDrawList();
+            auto color = ImGui::GetStyleColorVec4(ImGuiCol_WindowBg);
+            auto shade = [&](float part)
+            {
+                auto c = color;
+                c.w *= part;
+                return ImGui::GetColorU32(c);
+            };
+            draw->PushClipRectFullScreen(); // the menu bar's strip too
+            if (opening.x <= 0) draw->AddRectFilled(ImVec2(0, 0), display, shade(1));
+            else
+            {
+                // Edges with how dark they are; a fade takes several steps so that its corners stay round
+                std::vector<ImVec2> columns{ ImVec2(0, 1) }, rows{ ImVec2(0, 1) };
+                auto fade = [](std::vector<ImVec2>& edges, float from, float to, bool out)
+                {
+                    for (int i = 0; i <= 8; ++i)
+                    {
+                        float part = i / 8.0f;
+                        float smooth = part * part * (3 - 2 * part);
+                        edges.push_back(ImVec2(from + (to - from) * part, out ? 1 - smooth : smooth));
+                    }
+                };
+                fade(columns, opening.x, opening.x + f * 4, true);
+                columns.push_back(ImVec2(display.x, 0));
+                fade(rows, opening.y, opening.y + f, true);
+                fade(rows, std::max(opening.y + f, opening.z - f * 4), std::max(opening.y + f, opening.z), false);
+                rows.push_back(ImVec2(display.y, 1));
+                for (size_t y = 0; y + 1 < rows.size(); ++y)
+                    for (size_t x = 0; x + 1 < columns.size(); ++x)
+                    {
+                        auto at = [&](size_t i, size_t j) { return shade(1 - (1 - columns[i].y) * (1 - rows[j].y)); };
+                        draw->AddRectFilledMultiColor(ImVec2(columns[x].x, rows[y].x), ImVec2(columns[x + 1].x, rows[y + 1].x),
+                            at(x, y), at(x + 1, y), at(x + 1, y + 1), at(x, y + 1));
+                    }
+            }
+            draw->PopClipRect();
+        }
+
+        // The whole frame of the game, as large as the column allows
+        void Picture(float height)
+        {
+            auto display = ImGui::GetIO().DisplaySize;
+            float width = ImGui::GetContentRegionAvail().x;
+            float scale = std::min(width / display.x, height / display.y);
+            ImVec2 size(std::floor(display.x * scale), std::floor(display.y * scale));
+            auto draw = ImGui::GetWindowDrawList();
+            auto start = ImGui::GetCursorScreenPos();
+            auto end = ImVec2(start.x + size.x, start.y + size.y);
+            if (pictureOpaque) draw->AddCallback(pictureOpaque, this);
+            draw->AddImage(ImTextureRef(picture), start, end);
+            if (pictureOpaque) draw->AddCallback(ImDrawCallback_ResetRenderState, nullptr);
+            draw->AddRect(start, end, ImGui::GetColorU32(ImGuiCol_TextDisabled));
+            ImGui::Dummy(size);
+            ImGui::Spacing();
+        }
+
         void Draw(bool consumed)
         {
             if (!open) return;
@@ -1361,8 +1441,10 @@ namespace asi_overlay
                 ImGui::SetNextWindowPos(ImVec2(0, 0));
             }
             ImGui::Begin("###FusionFixOverlay", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                (oneRow ? 0 : ImGuiWindowFlags_MenuBar) | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
+                (oneRow ? 0 : ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoBackground) | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::PopStyleVar();
+            if (!oneRow) Backdrop(display, f);
+            opening = {};
             auto& g = *ImGui::GetCurrentContext();
             if (io.MouseDelta.x || io.MouseDelta.y || ImGui::IsMouseClicked(0)) usingPad = false;
             for (auto& event : g.InputEventsTrail)
@@ -1431,7 +1513,10 @@ namespace asi_overlay
             bool canCompact = tab && !wide;
             if (oneRow && !canCompact) compact = false;
             else if (canCompact && free && !io.WantTextInput && !io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_H, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false)))
+            {
                 compact = !compact;
+                OverlayUI::leaveHeader = compact;
+            }
             ImGui::PushID(search[0] ? "results" : selected.c_str());
             // The one visible line of the compact view is the focused row
             if (oneRow && pageWindow && g.NavWindow == pageWindow)
@@ -1461,6 +1546,22 @@ namespace asi_overlay
                 ImGui::SameLine(0, width * 0.035f);
                 ImGui::BeginChild("details", ImVec2(width * 0.395f, height), ImGuiChildFlags_NavFlattened);
                 auto& line = hoverStatus.empty() ? status : hoverStatus;
+                // A page with details of its own needs the whole column for them
+                if (!(tab && tab->extension && tab->extension->details))
+                {
+                    if (framed && picture != ImTextureID_Invalid) Picture(height * 0.7f);
+                    else
+                    {
+                        auto top = ImGui::GetCursorScreenPos();
+                        float text = std::max(3 * ImGui::GetTextLineHeight(), ImGui::CalcTextSize(line.c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y);
+                        float lower = height - text - ImGui::GetTextLineHeightWithSpacing() - f;
+                        if (lower > height * 0.3f)
+                        {
+                            ImGui::SetCursorPosY(ImGui::GetCursorPosY() + lower);
+                            opening = ImVec4(top.x - width * 0.035f, top.y - display.y * 0.025f, top.y + lower - f * 0.5f, 0);
+                        }
+                    }
+                }
                 if (tab) ImGui::TextDisabled("%s", tab->title.c_str());
                 ImGui::Separator();
                 ImGui::Spacing();
@@ -1474,6 +1575,7 @@ namespace asi_overlay
             collapseAll = expandAll = false;
             if (oneRow)
             {
+                OverlayUI::leaveHeader = false;
                 if (FooterHint(pad ? "Back" : "H", "Show the whole menu", true)) compact = false;
                 Confirmation();
                 ImGui::End();

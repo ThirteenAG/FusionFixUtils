@@ -58,6 +58,7 @@ namespace asi_overlay
             current->SetSamplerState(0, D3DSAMP_MIPMAPLODBIAS, 0);
             for (DWORD stage = 1; stage < 8; ++stage) current->SetTexture(stage, nullptr);
             bool ownScene = SUCCEEDED(current->BeginScene());
+            CopyPicture(current, backbuffer);
             ImGui_ImplDX9_NewFrame();
             NewFrame();
             D3DSURFACE_DESC desc{}; backbuffer->GetDesc(&desc);
@@ -81,6 +82,7 @@ namespace asi_overlay
         {
             if (!device) return;
             Scope scope(*this);
+            ReleasePicture();
             ImGui_ImplDX9_InvalidateDeviceObjects();
         }
 
@@ -89,6 +91,7 @@ namespace asi_overlay
             if (!device) return;
             Scope scope(*this);
             SetOpen(false);
+            ReleasePicture();
             ImGui_ImplDX9_Shutdown();
             if (scope.previous == context) scope.previous = nullptr;
             device = nullptr;
@@ -96,6 +99,36 @@ namespace asi_overlay
         }
     private:
         IDirect3DDevice9* device = nullptr;
+        IDirect3DTexture9* copy = nullptr;
+
+        void ReleasePicture()
+        {
+            if (copy) copy->Release();
+            copy = nullptr;
+            picture = ImTextureID_Invalid;
+        }
+
+        // Half the size: the frame in the menu is smaller still
+        void CopyPicture(IDirect3DDevice9* d, IDirect3DSurface9* source)
+        {
+            if (!WantsPicture()) return ReleasePicture();
+            D3DSURFACE_DESC from{}, to{};
+            source->GetDesc(&from);
+            if (copy) copy->GetLevelDesc(0, &to);
+            if (to.Width != std::max(1u, from.Width / 2) || to.Height != std::max(1u, from.Height / 2))
+            {
+                ReleasePicture();
+                if (FAILED(d->CreateTexture(std::max(1u, from.Width / 2), std::max(1u, from.Height / 2), 1, D3DUSAGE_RENDERTARGET,
+                    D3DFMT_X8R8G8B8, D3DPOOL_DEFAULT, &copy, nullptr))) return;
+            }
+            IDirect3DSurface9* surface = nullptr;
+            if (FAILED(copy->GetSurfaceLevel(0, &surface))) return;
+            bool copied = SUCCEEDED(d->StretchRect(source, nullptr, surface, nullptr, D3DTEXF_LINEAR));
+            surface->Release();
+            if (copied) picture = ImTextureID(uintptr_t(copy));
+            else ReleasePicture();
+        }
+
         struct Vertex { float x, y, z, rhw; D3DCOLOR color; float u, v; };
         std::vector<Vertex> vertices;
 
