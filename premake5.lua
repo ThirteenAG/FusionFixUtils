@@ -89,14 +89,16 @@ project "FusionFixUtilsTests"
    testdeps()
    files { deps .. "/injector/safetyhook/src/**.cpp", deps .. "/injector/zydis/Zydis.c" }
    files { deps .. "/hooking/Hooking.Patterns.cpp" }
-   -- ImGui without a renderer: the overlay's frames in a hidden window (tests/overlay.cpp); the fixes define
+   -- ImGui: the overlay's frames in a hidden window (tests/overlay.cpp), D3D12 ones on the software device
+   -- (tests/overlay12.cpp); the fixes define
    -- ASI_OVERLAY only in their debug builds, the tests always (StandaloneHeaders compiles the headers without it)
    defines { "ASI_OVERLAY" }
-   files { "imgui/imgui.cpp", "imgui/imgui_draw.cpp", "imgui/imgui_tables.cpp", "imgui/imgui_widgets.cpp", "imgui/backends/imgui_impl_win32.cpp" }
+   files { "imgui/imgui.cpp", "imgui/imgui_draw.cpp", "imgui/imgui_tables.cpp", "imgui/imgui_widgets.cpp", "imgui/backends/imgui_impl_win32.cpp",
+      "imgui/backends/imgui_impl_dx12.cpp" }
    filter { "files:" .. deps .. "/** or imgui/**" }
       warnings "Off"
    filter {}
-   links { "d3d9", "d3d11", "dxgi", "bcrypt", "psapi", "windowscodecs" }
+   links { "d3d9", "d3d11", "d3d12", "dxgi", "bcrypt", "psapi", "windowscodecs" }
    dependson { "CallbackProbe", "FakeHub" }
 
 -- A DLL that nothing loads until a test does

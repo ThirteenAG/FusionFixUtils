@@ -34,7 +34,7 @@ edits through the plugin's runtime interface as described in [ASI Settings](../a
 ## Debug builds only
 
 The overlay exists only in builds that define `ASI_OVERLAY`; the fixes define it for their Debug configurations and
-compile and link ImGui only there. Without it, `Overlay.hpp`, `OverlayD3D9.hpp` and `OverlayD3D11.hpp` include
+compile and link ImGui only there. Without it, `Overlay.hpp` and the renderers' headers include
 `Disabled.hpp`: the same classes with empty inline functions (`IsOpen()`/`BlocksInput()` are constant `false`,
 `Present`, `Message`, `Gamepad` do nothing, `AddPage`/`AddRows`/`AddMenu` drop the draw function without calling it).
 So release builds have no ImGui, no hotkey or pad handling, no drawing and no supporter check, and code that registers
@@ -44,7 +44,7 @@ pages needs no `#ifdef`. Code that calls ImGui itself, or hooks only to feed the
 The hotkey is `Overlay::hotkey` (a virtual-key code, default `VK_F10`) with `Overlay::hotkeyCtrl` (default `true`:
 Ctrl must be held).
 
-- `Overlay.hpp`: the window, input and the UI. `OverlayD3D9.hpp` / `OverlayD3D11.hpp`: the renderers.
+- `Overlay.hpp`: the window, input and the UI. `OverlayD3D9.hpp` / `OverlayD3D11.hpp` / `OverlayD3D12.hpp`: the renderers.
 - `Supporter.hpp`: the supporter token check and the panel's texts (below).
 - `SettingsModel.hpp`: the model without ImGui (pages in the hub's order, presets, saved vs running values, search).
 - `Extensions.hpp`: the registry of extra pages, rows and menus (below).

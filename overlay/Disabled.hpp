@@ -82,4 +82,12 @@ namespace asi_overlay
         template<typename... Args> void Present(Args&&...) {}
         void ShutdownRenderer() {}
     };
+
+    class D3D12Overlay : public Overlay
+    {
+    public:
+        template<typename T> bool SetQueue(T&&) { return false; }
+        template<typename... Args> void Present(Args&&...) {}
+        void ShutdownRenderer() {}
+    };
 }
