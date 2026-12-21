@@ -12,6 +12,7 @@ the fix registers them. The active tab stays visible as the row fills up.
 | Action | Keyboard or mouse | Controller |
 |---|---|---|
 | Change plugin or extension tab | Q / E or click a tab | LB / RB |
+| Show only the focused row, in the corner, to watch the game while changing it (again for the whole menu) | H | Back |
 | Change page | PgUp / PgDn or click a page | L3 / R3, also LT / RT when available |
 | Focus a row | Hover or Up / Down | D-pad or left stick |
 | Change a value | Left / Right, click arrows or drag a slider | Left / Right |
@@ -108,9 +109,11 @@ static float speed = 1.0f;
 asi_overlay::Overlay::AddPage("Debug", "Camera", [](asi_overlay::OverlayUI& ui)
 {
     ui.Toggle("Freeze camera", freeze, "Stops the camera where it is");
-    ui.Slider("Speed", speed, 0.1f, 4.0f, "%.1f x");
+    ui.Percent("Speed", speed, 0.1f, 4.0f); // 1 is shown as 100%
+    ui.Slider("Time of day", hours, 0.0f, 23.98f, 1.0f / 60.0f, asi_debug::FormatTime(hours)); // 23.75 is shown as 23:45
     if (ui.Button("Teleport to marker", "Moves the player to the map marker", "Go")) { /* ... */ }
-    ui.Value("Position", "123.4, 56.7, 8.9");
+    ui.Value("Vehicle", "Banshee"); // click, Enter or Ctrl+C copies it
+    if (ui.Coordinates("Position", x, y, z)) { /* typed or pasted */ }
     if (ui.Section("More"))
         ImGui::TextUnformatted("Raw ImGui works too: the overlay's context is current.");
 });
@@ -143,7 +146,9 @@ asi_overlay::Overlay::AddFullPage("Shaders", "Source", drawEditor);
 - The draw function runs on the render thread inside the overlay's frame, only while that page/menu is shown.
 - A function that throws (or crashes) is switched off and its page shows the error; the game goes on.
 - The overlay saves nothing for extensions: keep your state yourself (statics, your own objects, your settings).
-- `OverlayUI` helpers: `Toggle`, `Slider`, `SliderInt`, `Combo`, `Button`, `Value`, `Text`, `Section`, `Separator`,
+- Show values the way people read them: a clock for the time, percent for a factor, names for numbered choices, units for
+  distances and angles. `Percent` and the `Slider` that takes a step and the text to show are there for that.
+- `OverlayUI` helpers: `Toggle`, `Slider`, `Percent`, `SliderInt`, `Combo`, `Button`, `Value`, `Coordinates`, `Text`, `Section`, `Separator`,
   `Hint` (the details pane text for the last item), `LabelWidth`/`ControlWidth` for your own rows. `Button` takes the
   button's text as its third argument ("Open >" without it, for a row that opens something).
 - `overlay.SelectPage(id)` shows a page by the id its `AddPage` returned.

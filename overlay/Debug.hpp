@@ -268,6 +268,8 @@ namespace asi_debug
 
         // The game's camera as last seen while the free camera was off (for "teleport player to camera" and the menu)
         static Vector Position() { std::lock_guard lock(Instance().mutex); return active.load() ? Instance().position : Instance().gamePosition; }
+        // Only while the free camera is on: the game's own camera is the game's
+        static void SetPosition(const Vector& to) { std::lock_guard lock(Instance().mutex); if (active.load()) Instance().position = to; }
         static Vector Forward() { std::lock_guard lock(Instance().mutex); return active.load() ? Instance().forward : Instance().gameForward; }
 
         // Let the game see input while flying (to drive a car with the camera elsewhere, for one)
@@ -457,6 +459,7 @@ namespace asi_debug
         static bool Message(UINT, WPARAM, LPARAM) { return false; }
         static bool Update(float, Vector&, Vector&, Vector&, float* = nullptr) { return false; }
         static Vector Position() { return {}; }
+        static void SetPosition(const Vector&) {}
         static Vector Forward() { return {}; }
         static void PassInput(bool) {}
         static constexpr bool PassesInput() { return false; }

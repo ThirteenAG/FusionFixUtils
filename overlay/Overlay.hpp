@@ -18,6 +18,8 @@
 #include <cstdio>
 #include <atomic>
 #include <cstdarg>
+#include <charconv>
+#include <cmath>
 
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
@@ -61,7 +63,10 @@ namespace asi_overlay
             draw->PopClipRect();
         }
 
-        bool End(const char* hint, bool result)
+        bool End(const char* hint, bool result) { return End(hint, result, [] {}); }
+        // extra runs last, with the row's control as the last item and its id on the stack
+        template<typename Extra>
+        bool End(const char* hint, bool result, Extra extra)
         {
             auto draw = ImGui::GetWindowDrawList();
             ImVec2 end(start.x + labelWidth + controlWidth, start.y + ImGui::GetFrameHeight());
@@ -82,8 +87,22 @@ namespace asi_overlay
                 draw->AddRect(start, end, ImGui::GetColorU32(ImGuiCol_Text, 0.67f));
             }
             ImGui::PopStyleColor();
+            extra();
             ImGui::PopID();
             return result;
+        }
+
+        static bool HeldLong()
+        {
+            for (auto key : { ImGuiKey_LeftArrow, ImGuiKey_RightArrow, ImGuiKey_GamepadDpadLeft, ImGuiKey_GamepadDpadRight, ImGuiKey_GamepadLStickLeft, ImGuiKey_GamepadLStickRight })
+                if (ImGui::GetKeyData(key)->DownDuration > 1.0f) return true;
+            return false;
+        }
+
+        // Ctrl and a key on the focused row, not while it is being edited
+        static bool Shortcut(ImGuiKey key)
+        {
+            return ImGui::IsItemFocused() && !ImGui::IsItemActive() && ImGui::GetIO().KeyCtrl && ImGui::IsKeyPressed(key, false);
         }
 
         int Selector(const char* preview, int index, int count, bool& activate)
@@ -133,12 +152,12 @@ namespace asi_overlay
         }
 
         template<typename T>
-        bool Track(ImGuiDataType type, T& value, T low, T high, const char* format)
+        bool Track(ImGuiDataType type, T& value, T low, T high, const char* format, ImGuiSliderFlags flags = 0)
         {
             auto pos = ImGui::GetCursorScreenPos();
             for (auto color : { ImGuiCol_FrameBg, ImGuiCol_FrameBgHovered, ImGuiCol_FrameBgActive, ImGuiCol_SliderGrab, ImGuiCol_SliderGrabActive })
                 ImGui::PushStyleColor(color, ImVec4(0, 0, 0, 0));
-            bool changed = ImGui::SliderScalar("##v", type, &value, &low, &high, format);
+            bool changed = ImGui::SliderScalar("##v", type, &value, &low, &high, format, flags);
             ImGui::PopStyleColor(5);
             float t = high == low ? 0 : float(std::clamp((double(value) - low) / (double(high) - low), 0.0, 1.0));
             float f = ImGui::GetFontSize();
@@ -162,6 +181,31 @@ namespace asi_overlay
             int step = Direction();
             if (step) value = std::clamp(value + step * (max - min) / 100, min, max);
             return End(hint, changed || step);
+        }
+        // Shows a text of its own for the value: a time, a name, a number in another unit. The value moves in whole steps.
+        bool Slider(const char* label, float& value, float min, float max, float step, const std::string& shown, const char* hint = nullptr)
+        {
+            std::string literal;
+            for (char c : shown) { literal += c; if (c == '%') literal += '%'; }
+            Label(label);
+            float moved = value;
+            bool changed = Track(ImGuiDataType_Float, moved, min, max, literal.c_str(), ImGuiSliderFlags_NoInput);
+            int direction = Direction();
+            // Sliders with very many steps go ten at a time once the key has been held for a second
+            if (direction && (max - min) / step > 500 && HeldLong()) direction *= 10;
+            if (direction) moved = value + direction * step;
+            if (changed || direction)
+            {
+                moved = std::clamp(std::round(moved / step) * step, min, max);
+                changed = moved != value;
+                value = moved;
+            }
+            return End(hint, changed);
+        }
+        // A factor: 1 is 100 %
+        bool Percent(const char* label, float& value, float min, float max, const char* hint = nullptr)
+        {
+            return Slider(label, value, min, max, max - min > 1.0f ? 0.05f : 0.01f, std::to_string(std::lround(value * 100.0f)) + "%", hint);
         }
         bool SliderInt(const char* label, int& value, int min, int max, const char* format = "%d", const char* hint = nullptr)
         {
@@ -218,13 +262,83 @@ namespace asi_overlay
             Label(label);
             return End(hint, ImGui::Button(action ? (std::string(action) + "##" + label).c_str() : "Open   >", ImVec2(controlWidth, 0)));
         }
-        void Value(const char* label, const std::string& value, const char* hint = nullptr)
+        // A read-only text. Click, Enter or Ctrl+C copies it (copy: what goes to the clipboard, the text itself without it).
+        void Value(const char* label, const std::string& value, const char* hint = nullptr, const std::string& copy = {})
         {
             Label(label);
             auto pos = ImGui::GetCursorScreenPos();
-            ImGui::Dummy(ImVec2(controlWidth, ImGui::GetFrameHeight()));
-            ImGui::RenderTextClipped(pos, ImGui::GetItemRectMax(), value.c_str(), nullptr, nullptr, ImVec2(0.5f, 0.5f));
-            End(hint, false);
+            bool clicked = ImGui::InvisibleButton("##v", ImVec2(controlWidth, ImGui::GetFrameHeight()), ImGuiButtonFlags_EnableNav);
+            auto id = ImGui::GetItemID();
+            if (clicked || Shortcut(ImGuiKey_C))
+            {
+                ImGui::SetClipboardText((copy.empty() ? value : copy).c_str());
+                copied = id;
+                copiedAt = ImGui::GetTime();
+            }
+            bool showCopied = copied == id && ImGui::GetTime() >= copiedAt && ImGui::GetTime() - copiedAt < 1.0;
+            ImGui::RenderTextClipped(pos, ImGui::GetItemRectMax(), showCopied ? "Copied" : value.c_str(), nullptr, nullptr, ImVec2(0.5f, 0.5f));
+            End((std::string(hint ? hint : "") + (hint ? "\n" : "") + "Click, Enter or Ctrl+C copies it.").c_str(), false);
+        }
+        // Three coordinates in one field to type into. Ctrl+C and Ctrl+V on the row, or its right-click menu, copy and paste
+        // them; any text with exactly three numbers is accepted. True when they were changed.
+        bool Coordinates(const char* label, float& x, float& y, float& z, const char* hint = nullptr)
+        {
+            Label(label);
+            char stored[128];
+            snprintf(stored, sizeof(stored), "%.2f, %.2f, %.2f", x, y, z);
+            auto id = ImGui::GetID("##coordinates");
+            char* typed = editing == id ? editText : stored; // the game may move the values while they are being typed
+            bool enter = ImGui::InputText("##coordinates", typed, sizeof(stored), ImGuiInputTextFlags_EnterReturnsTrue | ImGuiInputTextFlags_AutoSelectAll);
+            bool changed = false, ended = ImGui::IsItemDeactivatedAfterEdit();
+            if (enter || ended) changed = ParseCoordinates(typed, x, y, z);
+            if (ImGui::IsItemActive())
+            {
+                if (typed != editText) std::memcpy(editText, stored, sizeof(stored));
+                editing = id;
+            }
+            else if (editing == id) editing = 0;
+            snprintf(stored, sizeof(stored), "%.2f, %.2f, %.2f", x, y, z);
+            auto paste = [&] { auto text = ImGui::GetClipboardText(); return text && ParseCoordinates(text, x, y, z); };
+            if (Shortcut(ImGuiKey_C)) ImGui::SetClipboardText(stored);
+            if (Shortcut(ImGuiKey_V)) changed |= paste();
+            if (ImGui::IsItemFocused() && !ImGui::IsItemActive() && ImGui::IsKeyPressed(ImGuiKey_GamepadFaceUp, false)) ImGui::OpenPopup("copy");
+            bool result = End((std::string(hint ? hint : "") + (hint ? "\n" : "") + "Ctrl+C copies, Ctrl+V pastes three numbers.").c_str(), changed, [&]
+            {
+                if (ImGui::BeginPopupContextItem("copy"))
+                {
+                    if (ImGui::MenuItem("Copy", "Ctrl+C")) ImGui::SetClipboardText(stored);
+                    if (ImGui::MenuItem("Paste", "Ctrl+V")) changed |= paste();
+                    ImGui::EndPopup();
+                }
+            });
+            return result || changed;
+        }
+        // "1, 2, 3", "X 1.5  Y -2  Z 3", "Vector3(1.0f, 2.0f, 3.0f)"
+        static bool ParseCoordinates(std::string_view text, float& x, float& y, float& z)
+        {
+            float found[3];
+            int count = 0;
+            auto digit = [](char c) { return c >= '0' && c <= '9'; };
+            auto name = [&](char c) { return digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_'; };
+            for (size_t i = 0; i < text.size();)
+            {
+                if (name(text[i]) && !digit(text[i]))
+                {
+                    while (i < text.size() && name(text[i])) ++i;
+                    continue;
+                }
+                size_t number = i + (text[i] == '-');
+                if (number < text.size() && text[number] == '.') ++number;
+                if (number >= text.size() || !digit(text[number])) { ++i; continue; }
+                float value;
+                auto [end, error] = std::from_chars(text.data() + i, text.data() + text.size(), value);
+                if (error != std::errc() || !std::isfinite(value) || count == 3) return false;
+                found[count++] = value;
+                i = size_t(end - text.data());
+            }
+            if (count != 3) return false;
+            x = found[0]; y = found[1]; z = found[2];
+            return true;
         }
         void Text(const char* format, ...) IM_FMTARGS(2)
         {
@@ -261,6 +375,10 @@ namespace asi_overlay
         float ControlWidth() const { return controlWidth; }
 
     private:
+        // One overlay draws at a time and one row is edited or copied at a time
+        static inline char editText[128]{};
+        static inline ImGuiID editing = 0, copied = 0;
+        static inline double copiedAt = 0;
         ImVec2 start{};
         float labelWidth, controlWidth;
         std::string& status;
@@ -384,6 +502,7 @@ namespace asi_overlay
             Scope scope(*this);
             selected = "x:" + std::to_string(extension);
             selectFirstOfPlugin = false;
+            focusPage = true;
         }
 
         // ---- Extensions (overlay/readme.md, "Extending the overlay"): thread-safe, any time, this module's registry
@@ -428,6 +547,7 @@ namespace asi_overlay
                 ImGui::GetIO().MouseDrawCursor = true;
                 SetCursor(nullptr);
                 firstFrame = true;
+                compact = false;
             }
             else
             {
@@ -665,6 +785,9 @@ namespace asi_overlay
 
         // The page shown: "p:<plugin id>:<page id>" or "x:<extension id>"
         std::string selected;
+        // Compact: only the focused row, in the corner, so the game can be watched while a value changes
+        bool compact = false, focusPage = false;
+        ImGuiWindow* pageWindow = nullptr;
         bool selectFirstOfPlugin = false, showIds = false, focusSearch = false, collapseAll = false, expandAll = false;
         char search[128] = {};
         std::string status, hoverStatus;               // the details pane: the focused or hovered item's text
@@ -1225,11 +1348,20 @@ namespace asi_overlay
             if (display.x < 1 || display.y < 1) return;
             float f = ImGui::GetFontSize();
             float margin = std::max(display.x * 0.035f, (display.x - 104 * f) / 2);
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(margin, f * 0.5f));
-            ImGui::SetNextWindowSize(display);
-            ImGui::SetNextWindowPos(ImVec2(0, 0));
+            const bool mini = compact;
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, mini ? ImVec2(f * 0.5f, f * 0.4f) : ImVec2(margin, f * 0.5f));
+            if (mini)
+            {
+                ImGui::SetNextWindowSize(ImVec2(std::min(f * 34, display.x - f), ImGui::GetFrameHeight() + ImGui::GetFrameHeightWithSpacing() + f * 0.8f));
+                ImGui::SetNextWindowPos(ImVec2(f * 0.5f, f * 0.5f));
+            }
+            else
+            {
+                ImGui::SetNextWindowSize(display);
+                ImGui::SetNextWindowPos(ImVec2(0, 0));
+            }
             ImGui::Begin("###FusionFixOverlay", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                ImGuiWindowFlags_MenuBar | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
+                (mini ? 0 : ImGuiWindowFlags_MenuBar) | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::PopStyleVar();
             auto& g = *ImGui::GetCurrentContext();
             if (io.MouseDelta.x || io.MouseDelta.y || ImGui::IsMouseClicked(0)) usingPad = false;
@@ -1239,15 +1371,20 @@ namespace asi_overlay
             bool pad = usingPad;
             bool free = !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
             bool back = !consumed && free && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false));
+            if (back && mini)
+            {
+                compact = false;
+                back = false;
+            }
             bool close = back && !search[0];
             if (back) search[0] = 0;
             for (auto k : { ImGuiKey_GamepadFaceLeft, ImGuiKey_GamepadL1, ImGuiKey_GamepadR1 })
                 ImGui::SetKeyOwner(k, KeyOwner);
-            if (io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F)) focusSearch = true;
+            if (!mini && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F)) focusSearch = true;
             status.clear();
             hoverStatus.clear();
             float width = ImGui::GetContentRegionAvail().x;
-            MenuBar(margin, width, f);
+            if (!mini) MenuBar(margin, width, f);
             auto pages = Registry().List(Extension::Kind::Page);
             auto categories = Categories(pages);
             const Tab* tab = nullptr;
@@ -1270,30 +1407,40 @@ namespace asi_overlay
                 }
                 selectFirstOfPlugin = false;
                 int step = 0, sub = 0;
-                if (free && !io.WantTextInput)
+                if (free && !mini && !io.WantTextInput)
                 {
                     step = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, ImGuiInputFlags_Repeat, KeyOwner) || ImGui::IsKeyPressed(ImGuiKey_E))
                          - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, ImGuiInputFlags_Repeat, KeyOwner) || ImGui::IsKeyPressed(ImGuiKey_Q));
                     sub = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR2) || ImGui::IsKeyPressed(ImGuiKey_GamepadR3) || ImGui::IsKeyPressed(ImGuiKey_PageDown))
                         - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL2) || ImGui::IsKeyPressed(ImGuiKey_GamepadL3) || ImGui::IsKeyPressed(ImGuiKey_PageUp));
                 }
-                int next = Strip(categories, category, step, pad ? "LB" : "Q", pad ? "RB" : "E", true);
+                int next = mini ? category : Strip(categories, category, step, pad ? "LB" : "Q", pad ? "RB" : "E", true);
                 if (category != next) page = 0;
                 auto& tabs = categories[next].tabs;
-                if (tabs.size() > 1)
+                if (tabs.size() > 1 && !mini)
                     page = Strip(tabs, page, sub, pad ? "L3" : "PgUp", pad ? "R3" : "PgDn", false);
                 tab = &tabs[page];
                 selected = tab->key;
                 if (selected != old) search[0] = 0;
             }
             if (search[0]) tab = nullptr;
-            ImGui::Dummy(ImVec2(0, display.y * 0.025f));
-            float height = std::max(f * 3, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - f);
+            if (!mini) ImGui::Dummy(ImVec2(0, display.y * 0.025f));
+            float height = mini ? ImGui::GetFrameHeight() : std::max(f * 3, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - f);
             bool wide = tab && tab->extension && tab->extension->fullWidth;
+            // Full-width pages lay themselves out and have no rows to single out
+            bool canCompact = tab && !wide;
+            if (mini && !canCompact) compact = false;
+            else if (canCompact && free && !io.WantTextInput && !io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_H, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false)))
+                compact = !compact;
             ImGui::PushID(search[0] ? "results" : selected.c_str());
-            ImGui::BeginChild("page", ImVec2(wide ? width : width * 0.57f, height), ImGuiChildFlags_NavFlattened);
-            if ((firstFrame || old != selected) && !search[0])
+            // The one visible line of the compact view is the focused row
+            if (mini && pageWindow && g.NavWindow == pageWindow)
+                ImGui::SetNextWindowScroll(ImVec2(0, pageWindow->NavRectRel[0].Min.y + pageWindow->DC.CursorStartPos.y + pageWindow->Scroll.y - pageWindow->Pos.y));
+            ImGui::BeginChild("page", ImVec2(wide || mini ? width : width * 0.57f, height), ImGuiChildFlags_NavFlattened, mini ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0);
+            pageWindow = ImGui::GetCurrentWindow();
+            if ((firstFrame || focusPage || old != selected) && !search[0])
             {
+                focusPage = false;
                 ImGui::SetScrollY(0);
                 ImGui::SetWindowFocus();
                 ImGui::SetNavCursorVisible(true);
@@ -1309,7 +1456,7 @@ namespace asi_overlay
             }
             if (!model.message.empty()) ImGui::TextWrapped("%s", model.message.c_str());
             ImGui::EndChild();
-            if (!wide)
+            if (!wide && !mini)
             {
                 ImGui::SameLine(0, width * 0.035f);
                 ImGui::BeginChild("details", ImVec2(width * 0.395f, height), ImGuiChildFlags_NavFlattened);
@@ -1325,6 +1472,14 @@ namespace asi_overlay
             }
             ImGui::PopID();
             collapseAll = expandAll = false;
+            if (mini)
+            {
+                if (FooterHint(pad ? "Back" : "H", "Show the whole menu", true)) compact = false;
+                Confirmation();
+                ImGui::End();
+                firstFrame = false;
+                return;
+            }
             ImGui::Separator();
             const char* resetKey = pad ? "X" : "Del";
             const char* confirmKey = pad ? "A" : "Enter";
@@ -1332,6 +1487,7 @@ namespace asi_overlay
             float footer = HintWidth("F6", "Reset all") + HintWidth("F7", "Reset page") + HintWidth(resetKey, "Reset")
                 + HintWidth(confirmKey, "Confirm") + HintWidth(backKey, "Back") + 4 * f;
             if (pad) footer += HintWidth("Y", "Menu") + f;
+            if (canCompact) footer += HintWidth(pad ? "Back" : "H", "Only this row") + f;
             ImGui::SetCursorPosX(margin + std::max(0.0f, (width - footer) / 2));
             bool all = FooterHint("F6", "Reset all", true) || (free && ImGui::IsKeyPressed(ImGuiKey_F6, false));
             ImGui::SameLine(0, f);
@@ -1353,6 +1509,11 @@ namespace asi_overlay
             }
             ImGui::SameLine(0, f);
             FooterHint(confirmKey, "Confirm", false);
+            if (canCompact)
+            {
+                ImGui::SameLine(0, f);
+                FooterHint(pad ? "Back" : "H", "Only this row", false);
+            }
             ImGui::SameLine(0, f);
             if (FooterHint(backKey, "Back", true))
             {

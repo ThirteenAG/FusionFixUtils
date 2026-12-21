@@ -12,7 +12,24 @@ namespace asi_debug
     inline std::string FormatVector(const Vector& v)
     {
         char text[96];
+        snprintf(text, sizeof(text), "X %.1f   Y %.1f   Z %.1f", v.x, v.y, v.z);
+        return text;
+    }
+
+    // What goes to the clipboard, and back through OverlayUI::Coordinates
+    inline std::string CopyVector(const Vector& v)
+    {
+        char text[96];
         snprintf(text, sizeof(text), "%.2f, %.2f, %.2f", v.x, v.y, v.z);
+        return text;
+    }
+
+    // 23.95 -> 23:57
+    inline std::string FormatTime(float hours)
+    {
+        const int minutes = int(std::lround(hours * 60.0f)) % (24 * 60);
+        char text[8];
+        snprintf(text, sizeof(text), "%02d:%02d", minutes / 60, minutes % 60);
         return text;
     }
 
@@ -23,22 +40,35 @@ namespace asi_debug
             bool on = FreeCamera::Active();
             if (ui.Toggle("Free camera", on, "Ctrl+B. Fly with W/A/S/D, Q/E or C/Space down and up, the mouse or the arrow keys to look; Shift faster, Alt slower. Pad: left stick moves, right stick looks, triggers down and up, RB or L3 faster, LB slower."))
                 FreeCamera::Set(on);
-            ui.Slider("Speed", FreeCamera::speed, FreeCamera::maxSpeed / 2000.0f, FreeCamera::maxSpeed, "%.1f units/s", "How fast the camera flies, in the game's units per second.");
-            ui.Slider("Mouse sensitivity", FreeCamera::sensitivity, 0.01f, 0.5f, "%.2f deg", "Degrees per mouse count.");
+            // Both are shown against the default: the game's own units mean nothing to the reader
+            static const float normalSpeed = FreeCamera::speed, normalSensitivity = FreeCamera::sensitivity;
+            float factor = FreeCamera::speed / normalSpeed;
+            char shown[32];
+            snprintf(shown, sizeof(shown), factor < 1.0f ? "%.2fx" : "%.1fx", factor);
+            if (ui.Slider("Speed", factor, 0.05f, FreeCamera::maxSpeed / normalSpeed, factor <= 1.0f ? 0.05f : 0.5f, std::abs(factor - 1.0f) < 0.01f ? "Normal" : shown, "How fast the camera flies."))
+                FreeCamera::speed = factor * normalSpeed;
+            float sensitivity = FreeCamera::sensitivity / normalSensitivity;
+            if (ui.Percent("Mouse sensitivity", sensitivity, 0.1f, 4.0f))
+                FreeCamera::sensitivity = sensitivity * normalSensitivity;
             if (FreeCamera::HasFov())
-                ui.Slider("Field of view", FreeCamera::fov, 0.0f, 120.0f, FreeCamera::fov > 0.0f ? "%.0f deg" : "Game's", "0 keeps the game's field of view.");
+                ui.Slider("Field of view", FreeCamera::fov, 0.0f, 120.0f, 1.0f,
+                    FreeCamera::fov > 0.0f ? std::to_string(std::lround(FreeCamera::fov)) + " degrees" : "Same as the game", "All the way left keeps the game's field of view.");
             ui.Toggle("Invert look", FreeCamera::invertY);
             bool pass = FreeCamera::PassesInput();
             if (ui.Toggle("Game keeps input", pass, "The game still sees keys, mouse and pad while the camera flies."))
                 FreeCamera::PassInput(pass);
-            ui.Value("Camera", FormatVector(FreeCamera::Position()));
+            auto camera = FreeCamera::Position();
+            if (!FreeCamera::Active())
+                ui.Value("Camera position", FormatVector(camera), nullptr, CopyVector(camera));
+            else if (ui.Coordinates("Camera position", camera.x, camera.y, camera.z, "Moves the free camera."))
+                FreeCamera::SetPosition(camera);
         }
 
         auto time = Menu::Time();
         if (time.get && time.set && ui.Section("Time"))
         {
             float hours = time.get();
-            if (ui.Slider("Time of day", hours, 0.0f, 24.0f, "%.2f h"))
+            if (ui.Slider("Time of day", hours, 0.0f, 23.0f + 59.0f / 60.0f, 1.0f / 60.0f, FormatTime(hours)))
                 time.set(hours);
             if (time.frozen && time.freeze)
             {
@@ -52,7 +82,7 @@ namespace asi_debug
         if (weather.get && weather.set && !weather.names.empty() && ui.Section("Weather"))
         {
             int index = weather.get();
-            if (ui.Combo("Weather", index, weather.names))
+            if (ui.Combo("Weather", index, weather.names, nullptr, "Other"))
                 weather.set(index);
         }
 
@@ -61,9 +91,13 @@ namespace asi_debug
         {
             Vector player;
             bool havePlayer = teleport.get(player);
-            ui.Value("Player", havePlayer ? FormatVector(player) : "No player");
-            if (havePlayer)
+            if (!havePlayer)
+                ui.Value("Player position", "No player");
+            else
             {
+                auto target = player;
+                if (ui.Coordinates("Player position", target.x, target.y, target.z, "Moves the player."))
+                    teleport.set(target);
                 if (ui.Button("Player to camera", "Moves the player to where the camera is.", "Move"))
                     teleport.set(FreeCamera::Position());
                 if (ui.Button("Save this spot", "Keeps the player's position in the list below for this session.", "Save"))
@@ -71,9 +105,11 @@ namespace asi_debug
                 auto& spots = Menu::Spots();
                 for (size_t i = 0; i < spots.size(); ++i)
                 {
-                    std::string label = "Spot " + std::to_string(i + 1) + ": " + FormatVector(spots[i]);
-                    if (ui.Button(label.c_str(), "Moves the player there.", "Go"))
+                    std::string label = "Spot " + std::to_string(i + 1), hint = "Moves the player to " + FormatVector(spots[i]) + ".";
+                    if (ui.Button(label.c_str(), hint.c_str(), "Go"))
                         teleport.set(spots[i]);
+                    auto name = label + " position";
+                    ui.Coordinates(name.c_str(), spots[i].x, spots[i].y, spots[i].z, "Changes the saved spot.");
                 }
             }
         }
@@ -82,7 +118,7 @@ namespace asi_debug
         if (speed.get && speed.set && ui.Section("Game speed"))
         {
             float value = speed.get();
-            if (ui.Slider("Game speed", value, speed.minimum, 4.0f, "%.2f x", "1 is normal."))
+            if (ui.Percent("Game speed", value, speed.minimum, 4.0f, "100% is normal."))
                 speed.set(value);
             if (ui.Button("Normal speed", nullptr, "Reset"))
                 speed.set(1.0f);
