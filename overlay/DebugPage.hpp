@@ -27,7 +27,7 @@ namespace asi_debug
     // 23.95 -> 23:57
     inline std::string FormatTime(float hours)
     {
-        const int minutes = int(std::lround(hours * 60.0f)) % (24 * 60);
+        const int minutes = int(hours * 60.0f + 0.01f) % (24 * 60);
         char text[8];
         snprintf(text, sizeof(text), "%02d:%02d", minutes / 60, minutes % 60);
         return text;
@@ -69,7 +69,7 @@ namespace asi_debug
         {
             float hours = time.get();
             if (ui.Slider("Time of day", hours, 0.0f, 23.0f + 59.0f / 60.0f, 1.0f / 60.0f, FormatTime(hours)))
-                time.set(hours);
+                time.set(hours + 0.1f / 3600.0f); // just past the minute, for games that round down
             if (time.frozen && time.freeze)
             {
                 bool frozen = time.frozen();
