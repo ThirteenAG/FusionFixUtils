@@ -1348,9 +1348,9 @@ namespace asi_overlay
             if (display.x < 1 || display.y < 1) return;
             float f = ImGui::GetFontSize();
             float margin = std::max(display.x * 0.035f, (display.x - 104 * f) / 2);
-            const bool mini = compact;
-            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, mini ? ImVec2(f * 0.5f, f * 0.4f) : ImVec2(margin, f * 0.5f));
-            if (mini)
+            const bool oneRow = compact;
+            ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, oneRow ? ImVec2(f * 0.5f, f * 0.4f) : ImVec2(margin, f * 0.5f));
+            if (oneRow)
             {
                 ImGui::SetNextWindowSize(ImVec2(std::min(f * 34, display.x - f), ImGui::GetFrameHeight() + ImGui::GetFrameHeightWithSpacing() + f * 0.8f));
                 ImGui::SetNextWindowPos(ImVec2(f * 0.5f, f * 0.5f));
@@ -1361,7 +1361,7 @@ namespace asi_overlay
                 ImGui::SetNextWindowPos(ImVec2(0, 0));
             }
             ImGui::Begin("###FusionFixOverlay", nullptr, ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoMove |
-                (mini ? 0 : ImGuiWindowFlags_MenuBar) | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
+                (oneRow ? 0 : ImGuiWindowFlags_MenuBar) | ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoScrollWithMouse);
             ImGui::PopStyleVar();
             auto& g = *ImGui::GetCurrentContext();
             if (io.MouseDelta.x || io.MouseDelta.y || ImGui::IsMouseClicked(0)) usingPad = false;
@@ -1371,7 +1371,7 @@ namespace asi_overlay
             bool pad = usingPad;
             bool free = !ImGui::IsAnyItemActive() && !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup);
             bool back = !consumed && free && (ImGui::IsKeyPressed(ImGuiKey_Escape, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadFaceRight, false));
-            if (back && mini)
+            if (back && oneRow)
             {
                 compact = false;
                 back = false;
@@ -1380,11 +1380,11 @@ namespace asi_overlay
             if (back) search[0] = 0;
             for (auto k : { ImGuiKey_GamepadFaceLeft, ImGuiKey_GamepadL1, ImGuiKey_GamepadR1 })
                 ImGui::SetKeyOwner(k, KeyOwner);
-            if (!mini && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F)) focusSearch = true;
+            if (!oneRow && io.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_F)) focusSearch = true;
             status.clear();
             hoverStatus.clear();
             float width = ImGui::GetContentRegionAvail().x;
-            if (!mini) MenuBar(margin, width, f);
+            if (!oneRow) MenuBar(margin, width, f);
             auto pages = Registry().List(Extension::Kind::Page);
             auto categories = Categories(pages);
             const Tab* tab = nullptr;
@@ -1407,36 +1407,36 @@ namespace asi_overlay
                 }
                 selectFirstOfPlugin = false;
                 int step = 0, sub = 0;
-                if (free && !mini && !io.WantTextInput)
+                if (free && !oneRow && !io.WantTextInput)
                 {
                     step = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR1, ImGuiInputFlags_Repeat, KeyOwner) || ImGui::IsKeyPressed(ImGuiKey_E))
                          - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL1, ImGuiInputFlags_Repeat, KeyOwner) || ImGui::IsKeyPressed(ImGuiKey_Q));
                     sub = int(ImGui::IsKeyPressed(ImGuiKey_GamepadR2) || ImGui::IsKeyPressed(ImGuiKey_GamepadR3) || ImGui::IsKeyPressed(ImGuiKey_PageDown))
                         - int(ImGui::IsKeyPressed(ImGuiKey_GamepadL2) || ImGui::IsKeyPressed(ImGuiKey_GamepadL3) || ImGui::IsKeyPressed(ImGuiKey_PageUp));
                 }
-                int next = mini ? category : Strip(categories, category, step, pad ? "LB" : "Q", pad ? "RB" : "E", true);
+                int next = oneRow ? category : Strip(categories, category, step, pad ? "LB" : "Q", pad ? "RB" : "E", true);
                 if (category != next) page = 0;
                 auto& tabs = categories[next].tabs;
-                if (tabs.size() > 1 && !mini)
+                if (tabs.size() > 1 && !oneRow)
                     page = Strip(tabs, page, sub, pad ? "L3" : "PgUp", pad ? "R3" : "PgDn", false);
                 tab = &tabs[page];
                 selected = tab->key;
                 if (selected != old) search[0] = 0;
             }
             if (search[0]) tab = nullptr;
-            if (!mini) ImGui::Dummy(ImVec2(0, display.y * 0.025f));
-            float height = mini ? ImGui::GetFrameHeight() : std::max(f * 3, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - f);
+            if (!oneRow) ImGui::Dummy(ImVec2(0, display.y * 0.025f));
+            float height = oneRow ? ImGui::GetFrameHeight() : std::max(f * 3, ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() - f);
             bool wide = tab && tab->extension && tab->extension->fullWidth;
             // Full-width pages lay themselves out and have no rows to single out
             bool canCompact = tab && !wide;
-            if (mini && !canCompact) compact = false;
+            if (oneRow && !canCompact) compact = false;
             else if (canCompact && free && !io.WantTextInput && !io.KeyCtrl && (ImGui::IsKeyPressed(ImGuiKey_H, false) || ImGui::IsKeyPressed(ImGuiKey_GamepadBack, false)))
                 compact = !compact;
             ImGui::PushID(search[0] ? "results" : selected.c_str());
             // The one visible line of the compact view is the focused row
-            if (mini && pageWindow && g.NavWindow == pageWindow)
+            if (oneRow && pageWindow && g.NavWindow == pageWindow)
                 ImGui::SetNextWindowScroll(ImVec2(0, pageWindow->NavRectRel[0].Min.y + pageWindow->DC.CursorStartPos.y + pageWindow->Scroll.y - pageWindow->Pos.y));
-            ImGui::BeginChild("page", ImVec2(wide || mini ? width : width * 0.57f, height), ImGuiChildFlags_NavFlattened, mini ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0);
+            ImGui::BeginChild("page", ImVec2(wide || oneRow ? width : width * 0.57f, height), ImGuiChildFlags_NavFlattened, oneRow ? ImGuiWindowFlags_NoScrollbar | ImGuiWindowFlags_NoScrollWithMouse : 0);
             pageWindow = ImGui::GetCurrentWindow();
             if ((firstFrame || focusPage || old != selected) && !search[0])
             {
@@ -1456,7 +1456,7 @@ namespace asi_overlay
             }
             if (!model.message.empty()) ImGui::TextWrapped("%s", model.message.c_str());
             ImGui::EndChild();
-            if (!wide && !mini)
+            if (!wide && !oneRow)
             {
                 ImGui::SameLine(0, width * 0.035f);
                 ImGui::BeginChild("details", ImVec2(width * 0.395f, height), ImGuiChildFlags_NavFlattened);
@@ -1472,7 +1472,7 @@ namespace asi_overlay
             }
             ImGui::PopID();
             collapseAll = expandAll = false;
-            if (mini)
+            if (oneRow)
             {
                 if (FooterHint(pad ? "Back" : "H", "Show the whole menu", true)) compact = false;
                 Confirmation();

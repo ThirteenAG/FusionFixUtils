@@ -29,7 +29,6 @@ function Fetch($name, $url, $commit)
     return $dir
 }
 
-Fetch 'Vulkan-Headers' 'https://github.com/KhronosGroup/Vulkan-Headers' 'b32b336a4e540ca06c830c48deee337b6f5bca20' | Out-Null
 $injector = Fetch 'injector' 'https://github.com/ThirteenAG/injector' '4af17c35774d08c85aeabb64a164bdc7c4ead5dc'
 # The Direct3D 8 headers, which the Windows SDK no longer has: d3d8.h and what it includes
 $d3d8 = Join-Path $root 'd3d8'
