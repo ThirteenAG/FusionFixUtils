@@ -3,6 +3,7 @@
 #include "Catalog.hpp"
 #include <algorithm>
 #include <memory>
+#include <utility>
 #if __has_include(<safetyhook.hpp>)
 #include <safetyhook.hpp>
 #endif
@@ -20,6 +21,7 @@ namespace asi_overlay::shaders
             Link* next;
         };
         static inline std::atomic<Link*> links{};
+        static inline thread_local Device* forwarding = nullptr; // the device whose previous function runs now
 #if __has_include(<safetyhook.hpp>)
         static inline SafetyHookInline detour;
 #endif
@@ -39,10 +41,25 @@ namespace asi_overlay::shaders
             return first->previous;
         }
 
+        static Result STDMETHODCALLTYPE Forward(Device* device, Args... args)
+        {
+            struct Scope
+            {
+                Device* outer;
+                ~Scope() { forwarding = outer; }
+            } scope{ std::exchange(forwarding, device) };
+            return Previous(device)(device, args...);
+        }
+
         static Result STDMETHODCALLTYPE Invoke(Device* device, Args... args)
         {
-            auto previous = Previous(device);
-            return Owner::template Dispatch<Slot>(device, previous, args...);
+#if __has_include(<safetyhook.hpp>)
+            // Another module's hook in the device's table ends in the implementation we detoured:
+            // looking up the table's link again would call that hook again.
+            if (detour && forwarding == device)
+                return detour.template original<Function>()(device, args...);
+#endif
+            return Owner::template Dispatch<Slot>(device, &Forward, args...);
         }
 
         static bool Install(void** table)
