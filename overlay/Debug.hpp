@@ -140,6 +140,7 @@ namespace asi_debug
         static inline bool invertY = false;
         static inline int hotkey = 'B';             // with Ctrl
         static inline HWND window = nullptr;        // the game's window, for focus and the cursor fallback
+        static inline bool available = true;        // false: the game has no camera to replace, the menu leaves it out
 
         static bool Active() { return active.load(); }
 
@@ -460,6 +461,7 @@ namespace asi_debug
         static inline bool rightHanded = true, invertY = false, overhead = false;
         static inline int hotkey = 'B';
         static inline HWND window = nullptr;
+        static inline bool available = true;
         static constexpr bool Active() { return false; }
         static constexpr bool HasFov() { return false; }
         static constexpr float GameFov() { return 0.0f; }

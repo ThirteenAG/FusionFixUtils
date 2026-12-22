@@ -35,7 +35,7 @@ namespace asi_debug
 
     inline void DrawMenu(asi_overlay::OverlayUI& ui)
     {
-        if (ui.Section("Free camera"))
+        if (FreeCamera::available && ui.Section("Free camera"))
         {
             bool on = FreeCamera::Active();
             if (ui.Toggle("Free camera", on, "Ctrl+B. Fly with W/A/S/D, Q/E or C/Space down and up, the mouse or the arrow keys to look; Shift faster, Alt slower. Pad: left stick moves, right stick looks, triggers down and up, RB or L3 faster, LB slower."))
@@ -109,7 +109,7 @@ namespace asi_debug
                 auto target = player;
                 if (ui.Coordinates("Player position", target.x, target.y, target.z, "Moves the player."))
                     teleport.set(target);
-                if (ui.Button("Player to camera", "Moves the player to where the camera is.", "Move"))
+                if (FreeCamera::available && ui.Button("Player to camera", "Moves the player to where the camera is.", "Move"))
                     teleport.set(FreeCamera::Position());
                 if (ui.Button("Save this spot", "Keeps the player's position in the list below for this session.", "Save"))
                     Menu::Spots().push_back(player);
