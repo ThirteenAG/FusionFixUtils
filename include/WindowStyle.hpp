@@ -3,11 +3,14 @@
 // Window style helpers for windowed and borderless game modes.
 //
 // - SquareCorners(window): no rounded corners on Windows 11 (a no-op before); call again after the game restyles.
+// - Follow(window, exclusive): follow a game-managed window on its owning thread, including mode changes.
+// - FollowClass(name): the same for the window of a class, from its creation.
 // - Place(window, clientWidth, clientHeight): centers the window on its monitor; at desktop size the client area covers
 //   the monitor exactly with the frame outside the screen (looks like borderless fullscreen). Unplace undoes it.
 // - WindowRect(monitor, clientWidth, clientHeight, frame): the placement computation alone.
 
 #include <windows.h>
+#include <commctrl.h>
 #include <shobjidl.h>
 #include <algorithm>
 
@@ -44,11 +47,12 @@ namespace WindowStyle
         {
             HWND window = nullptr;
             LONG width = 0, height = 0;
+            bool following = false, moving = false, framed = false, marked = false, hiddenBorder = false;
         };
 
         inline Allowed* AllowedFor(HWND window, bool add)
         {
-            static Allowed allowed[8];
+            static thread_local Allowed allowed[8];
             for (auto& a : allowed)
                 if (a.window == window)
                     return &a;
@@ -62,22 +66,7 @@ namespace WindowStyle
             return nullptr;
         }
 
-        inline LRESULT CALLBACK Subclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR)
-        {
-            using DefSubclassProcFn = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
-            static auto defSubclassProc = reinterpret_cast<DefSubclassProcFn>(GetProcAddress(System(L"comctl32.dll"), "DefSubclassProc"));
-            LRESULT result = defSubclassProc(window, message, wParam, lParam);
-            if (message == WM_GETMINMAXINFO)
-            {
-                if (auto a = AllowedFor(window, false))
-                {
-                    auto info = reinterpret_cast<MINMAXINFO*>(lParam);
-                    info->ptMaxTrackSize.x = (std::max)(info->ptMaxTrackSize.x, a->width);
-                    info->ptMaxTrackSize.y = (std::max)(info->ptMaxTrackSize.y, a->height);
-                }
-            }
-            return result;
-        }
+        inline LRESULT CALLBACK Subclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR);
 
         inline void AllowSize(HWND window, LONG width, LONG height)
         {
@@ -88,7 +77,7 @@ namespace WindowStyle
                 return;
             a->width = width;
             a->height = height;
-            setWindowSubclass(window, &Subclass, 0x46465753, 0);     // the same id again only updates it
+            setWindowSubclass(window, &Subclass, 0x46465753, reinterpret_cast<DWORD_PTR>(a));
         }
 
         // Tells the shell the window is fullscreen (the taskbar hides) or not
@@ -200,6 +189,184 @@ namespace WindowStyle
     inline bool CoversMonitor(const RECT& monitor, LONG clientWidth, LONG clientHeight)
     {
         return clientWidth == monitor.right - monitor.left && clientHeight == monitor.bottom - monitor.top;
+    }
+
+    namespace detail
+    {
+        inline void UpdateShell(Allowed& state, bool inactive = false)
+        {
+            HWND window = state.window;
+            RECT client{};
+            bool covering = state.following && IsWindowVisible(window) && !IsIconic(window) && !IsZoomed(window) &&
+                GetClientRect(window, &client);
+            if (covering)
+            {
+                MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&client), 2);
+                auto monitor = MonitorRect(window);
+                covering = EqualRect(&client, &monitor);
+            }
+            bool hide = covering && FrameOf(window).Height() > 0;
+            if (hide != state.hiddenBorder)
+                BorderColor(window, state.hiddenBorder = hide);
+            bool mark = covering && !inactive && GetForegroundWindow() == window;
+            if (mark != state.marked)
+                MarkFullscreen(window, state.marked = mark);
+        }
+
+        inline LRESULT CALLBACK Subclass(HWND window, UINT message, WPARAM wParam, LPARAM lParam, UINT_PTR, DWORD_PTR data)
+        {
+            using DefSubclassProcFn = LRESULT(WINAPI*)(HWND, UINT, WPARAM, LPARAM);
+            static auto defSubclassProc = reinterpret_cast<DefSubclassProcFn>(GetProcAddress(System(L"comctl32.dll"), "DefSubclassProc"));
+            auto& state = *reinterpret_cast<Allowed*>(data);
+            if (message == WM_ENTERSIZEMOVE)
+                state.moving = true;
+            if (message == WM_NCDESTROY)
+            {
+                state.following = false;
+                UpdateShell(state);
+                state = {};
+            }
+            LRESULT result = defSubclassProc(window, message, wParam, lParam);
+            if (state.window != window)
+                return result;
+
+            if (message == WM_STYLECHANGED)
+            {
+                SquareCorners(window);
+                auto style = reinterpret_cast<STYLESTRUCT*>(lParam);
+                if (wParam == WPARAM(GWL_STYLE))
+                    state.framed = (style->styleNew & WS_CAPTION) == WS_CAPTION &&
+                        (state.framed || (style->styleOld & WS_CAPTION) != WS_CAPTION);
+            }
+            if (message == WM_EXITSIZEMOVE)
+                state.moving = false;
+            if (message == WM_GETMINMAXINFO && !state.moving)
+            {
+                auto info = reinterpret_cast<MINMAXINFO*>(lParam);
+                LONG width = state.width, height = state.height;
+                if (state.following)
+                {
+                    auto monitor = MonitorRect(window);
+                    auto frame = FrameOf(window);
+                    width = (std::max)(width, monitor.right - monitor.left + frame.Width());
+                    height = (std::max)(height, monitor.bottom - monitor.top + frame.Height());
+                }
+                info->ptMaxTrackSize.x = (std::max)(info->ptMaxTrackSize.x, width);
+                info->ptMaxTrackSize.y = (std::max)(info->ptMaxTrackSize.y, height);
+            }
+            if (!state.following)
+                return result;
+
+            // Adjust the pending move in place. A second SetWindowPos here can recurse into the game.
+            if (message == WM_WINDOWPOSCHANGING && !state.moving && !IsIconic(window) && !IsZoomed(window))
+            {
+                auto pos = reinterpret_cast<WINDOWPOS*>(lParam);
+                RECT rect{};
+                GetWindowRect(window, &rect);
+                LONG x = pos->flags & SWP_NOMOVE ? rect.left : pos->x;
+                LONG y = pos->flags & SWP_NOMOVE ? rect.top : pos->y;
+                LONG width = pos->flags & SWP_NOSIZE ? rect.right - rect.left : pos->cx;
+                LONG height = pos->flags & SWP_NOSIZE ? rect.bottom - rect.top : pos->cy;
+                RECT target{ x, y, x + width, y + height };
+                auto monitor = MonitorRect(window, MonitorFromRect(&target, MONITOR_DEFAULTTONEAREST));
+                auto frame = FrameOf(window);
+                // A desktop-size window that gets its frame back keeps its size as the client area
+                if (state.framed && CoversMonitor(monitor, width, height))
+                {
+                    pos->flags &= ~SWP_NOSIZE;
+                    pos->cx = width += frame.Width();
+                    pos->cy = height += frame.Height();
+                }
+                state.framed = false;
+                if (CoversMonitor(monitor, width - frame.Width(), height - frame.Height()))
+                {
+                    pos->flags &= ~SWP_NOMOVE;
+                    pos->x = monitor.left + frame.left;
+                    pos->y = monitor.top + frame.top;
+                }
+                // A smaller size at the corner of the desktop size would leave the title bar outside the screen
+                else if (frame.Height() && !(pos->flags & SWP_NOSIZE) && x == monitor.left + frame.left && y == monitor.top + frame.top)
+                {
+                    auto placed = WindowRect(monitor, width - frame.Width(), height - frame.Height(), frame);
+                    pos->flags &= ~SWP_NOMOVE;
+                    pos->x = placed.left;
+                    pos->y = placed.top;
+                }
+            }
+            if (message == WM_WINDOWPOSCHANGED || message == WM_ACTIVATE || message == WM_EXITSIZEMOVE)
+                UpdateShell(state, message == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE);
+            return result;
+        }
+    }
+
+    // Call on the window thread when the game creates the window and when it enters or leaves exclusive mode.
+    inline void Follow(HWND window, bool exclusive = false)
+    {
+        if (!window)
+            return;
+        SquareCorners(window);
+        if (GetWindowThreadProcessId(window, nullptr) != GetCurrentThreadId())
+            return;
+        if (exclusive || !detail::AllowedFor(window, false))
+            detail::AllowSize(window, 0, 0);
+        auto state = detail::AllowedFor(window, false);
+        if (!state)
+            return;
+        state->following = !exclusive;
+        RECT rect{};
+        if (!exclusive && !IsIconic(window) && !IsZoomed(window) && GetWindowRect(window, &rect))
+        {
+            auto monitor = MonitorRect(window);
+            auto frame = FrameOf(window);
+            LONG width = rect.right - rect.left, height = rect.bottom - rect.top;
+            // Windows cuts the height of a new window with a frame to a little more than the screen
+            if (frame.Height() && width - frame.Width() == monitor.right - monitor.left && height == GetSystemMetrics(SM_CYMAXTRACK))
+                height = monitor.bottom - monitor.top + frame.Height();
+            if (CoversMonitor(monitor, width - frame.Width(), height - frame.Height()))
+                SetWindowPos(window, nullptr, monitor.left + frame.left, monitor.top + frame.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        }
+        detail::UpdateShell(*state);
+    }
+
+    // For an engine that imports CreateWindowExW for its game window. Creation itself can already clamp the height.
+    inline HWND WINAPI CreateGameWindow(DWORD exStyle, LPCWSTR type, LPCWSTR title, DWORD style, int x, int y,
+        int width, int height, HWND parent, HMENU menu, HINSTANCE instance, LPVOID parameter)
+    {
+        HWND window = CreateWindowExW(exStyle, type, title, style, x, y, width, height, parent, menu, instance, parameter);
+        if (!window || parent || menu || (style & WS_CHILD) || (exStyle & WS_EX_TOOLWINDOW))
+            return window;
+        Follow(window);
+        auto monitor = MonitorRect(window);
+        auto frame = FrameOf(window);
+        if (width > 0 && height > 0 && frame.Height() && !IsIconic(window) && !IsZoomed(window) &&
+            CoversMonitor(monitor, width - frame.Width(), height - frame.Height()))
+            SetWindowPos(window, nullptr, monitor.left + frame.left, monitor.top + frame.top, width, height, SWP_NOZORDER | SWP_NOACTIVATE);
+        return window;
+    }
+
+    namespace detail
+    {
+        inline const wchar_t* followedClass = nullptr;
+
+        inline void CALLBACK WindowCreated(HWINEVENTHOOK, DWORD, HWND window, LONG object, LONG child, DWORD, DWORD)
+        {
+            wchar_t name[64]{};
+            if (object == OBJID_WINDOW && !child && GetClassNameW(window, name, 64) && !lstrcmpW(name, followedClass))
+                Follow(window);
+        }
+    }
+
+    // For a game whose window creation can't be hooked where it is called: follows the window of this class (at most 63
+    // characters, the string stays valid) from its creation, on its own thread. Call it once, before that window exists,
+    // on a thread that lives as long as the game.
+    inline void FollowClass(const wchar_t* name)
+    {
+        detail::followedClass = name;
+        HMODULE module = nullptr;
+        GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(&detail::WindowCreated), &module);
+        SetWinEventHook(EVENT_OBJECT_CREATE, EVENT_OBJECT_CREATE, module, detail::WindowCreated, GetCurrentProcessId(), 0,
+            WINEVENT_INCONTEXT);
     }
 
     // Places a window with its current style for a client area of clientWidth x clientHeight on its monitor; returns the

@@ -114,3 +114,109 @@ TEST_CASE("windowstyle: a real window gets the client size it asks for")
     DestroyWindow(window);
     UnregisterClassW(wc.lpszClassName, wc.hInstance);
 }
+
+TEST_CASE("windowstyle: follow the game's placement")
+{
+    HWND window = CreateWindowW(L"STATIC", L"", WS_OVERLAPPEDWINDOW, 20, 40, 100, 100, nullptr, nullptr, nullptr, nullptr);
+    REQUIRE(window);
+    auto monitor = WindowStyle::MonitorRect(window);
+    auto frame = WindowStyle::FrameOf(window);
+    auto width = monitor.right - monitor.left + frame.Width();
+    auto height = monitor.bottom - monitor.top + frame.Height();
+    WindowStyle::detail::AllowSize(window, width * 2, height * 2);
+    WindowStyle::Follow(window);
+    MINMAXINFO limit{};
+    SendMessage(window, WM_GETMINMAXINFO, 0, reinterpret_cast<LPARAM>(&limit));
+    CHECK(limit.ptMaxTrackSize.y >= height * 2);
+    CHECK(limit.ptMaxTrackSize.x >= width * 2);
+    MoveWindow(window, 0, 0, width, height, FALSE);
+    RECT client{};
+    GetClientRect(window, &client);
+    MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&client), 2);
+    CHECK(Same(client, monitor));
+    SetWindowPos(window, nullptr, 30, 40, 0, 0, SWP_NOZORDER | SWP_NOSIZE);
+    RECT rect{};
+    GetWindowRect(window, &rect);
+    CHECK(rect.top == monitor.top + frame.top);
+    SendMessage(window, WM_ENTERSIZEMOVE, 0, 0);
+    SetWindowPos(window, nullptr, 30, 40, 0, 0, SWP_NOZORDER | SWP_NOSIZE);
+    GetWindowRect(window, &rect);
+    CHECK(rect.top == 40);
+    SendMessage(window, WM_EXITSIZEMOVE, 0, 0);
+    MoveWindow(window, 30, 40, 800, 600, FALSE);
+    GetWindowRect(window, &rect);
+    CHECK(Same(rect, RECT{ 30, 40, 830, 640 }));
+    MoveWindow(window, 0, 0, width, height, FALSE);
+    SetWindowPos(window, nullptr, 0, 0, 1366 + frame.Width(), 768 + frame.Height(), SWP_NOZORDER | SWP_NOMOVE);
+    GetWindowRect(window, &rect);
+    CHECK(Same(rect, WindowStyle::WindowRect(monitor, 1366, 768, frame)));
+    CHECK(rect.top >= monitor.top);
+    WindowStyle::Follow(window, true);
+    MoveWindow(window, 30, 40, width, height, FALSE);
+    GetWindowRect(window, &rect);
+    CHECK(rect.top == 40);
+    DestroyWindow(window);
+}
+
+TEST_CASE("windowstyle: creation restores the requested desktop client after a USER32 clamp")
+{
+    const auto monitor = WindowStyle::MonitorRect(nullptr);
+    const auto frame = WindowStyle::FrameOf(WS_OVERLAPPEDWINDOW, 0, WindowStyle::DpiOf(nullptr));
+    auto window = WindowStyle::CreateGameWindow(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0,
+        monitor.right - monitor.left + frame.Width(), monitor.bottom - monitor.top + frame.Height(),
+        nullptr, nullptr, GetModuleHandle(nullptr), nullptr);
+    REQUIRE(window);
+    RECT client{};
+    GetClientRect(window, &client);
+    MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&client), 2);
+    CHECK(Same(client, monitor));
+    auto child = WindowStyle::CreateGameWindow(0, L"STATIC", L"", WS_CHILD, 1, 2, 20, 40,
+        window, nullptr, GetModuleHandle(nullptr), nullptr);
+    REQUIRE(child);
+    CHECK(WindowStyle::detail::AllowedFor(child, false) == nullptr);
+    SetWindowLongW(window, GWL_STYLE, WS_POPUP);
+    SetWindowPos(window, nullptr, 0, 0, 1280, 720, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
+    GetClientRect(window, &client);
+    CHECK(Same(client, RECT{ 0, 0, 1280, 720 }));
+    int pref = 0;
+    using GetAttribute = HRESULT(WINAPI*)(HWND,DWORD,LPVOID,DWORD);
+    auto getAttribute = reinterpret_cast<GetAttribute>(GetProcAddress(GetModuleHandleW(L"dwmapi.dll"),"DwmGetWindowAttribute"));
+    if (getAttribute && SUCCEEDED(getAttribute(window,33,&pref,4)))
+        CHECK(pref == 1);
+    DestroyWindow(window);
+    CHECK(WindowStyle::detail::AllowedFor(window, false) == nullptr);
+}
+
+TEST_CASE("windowstyle: a cut height is restored and a frameless desktop size starts at the corner")
+{
+    const auto monitor = WindowStyle::MonitorRect(nullptr);
+    const auto frame = WindowStyle::FrameOf(WS_OVERLAPPEDWINDOW, 0, WindowStyle::DpiOf(nullptr));
+    const auto width = monitor.right - monitor.left, height = monitor.bottom - monitor.top;
+    HWND window = CreateWindowW(L"STATIC", L"", WS_OVERLAPPEDWINDOW, 0, 0, width + frame.Width(), height + frame.Height(), nullptr, nullptr, nullptr, nullptr);
+    REQUIRE(window);
+    RECT client{};
+    GetClientRect(window, &client);
+    CHECK(client.bottom < height);
+    WindowStyle::Follow(window);
+    GetClientRect(window, &client);
+    MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&client), 2);
+    CHECK(Same(client, monitor));
+    SetWindowLongW(window, GWL_STYLE, WS_POPUP);
+    SetWindowPos(window, nullptr, 0, 0, width, height, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE);
+    RECT rect{};
+    GetWindowRect(window, &rect);
+    CHECK(Same(rect, monitor));
+    SetWindowLongW(window, GWL_STYLE, WS_OVERLAPPEDWINDOW);
+    SetWindowPos(window, nullptr, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOMOVE | SWP_NOSIZE);
+    GetClientRect(window, &client);
+    MapWindowPoints(window, nullptr, reinterpret_cast<POINT*>(&client), 2);
+    CHECK(Same(client, monitor));
+    SetWindowLongW(window, GWL_STYLE, WS_POPUP);
+    SetWindowPos(window, nullptr, 0, 0, width, height, SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOZORDER);
+    GetWindowRect(window, &rect);
+    CHECK(Same(rect, monitor));
+    SetWindowPos(window, nullptr, 50, 60, 640, 360, SWP_NOACTIVATE | SWP_NOZORDER);
+    GetWindowRect(window, &rect);
+    CHECK(Same(rect, RECT{ 50, 60, 690, 420 }));
+    DestroyWindow(window);
+}
