@@ -147,9 +147,10 @@ TEST_CASE("windowstyle: follow the game's placement")
     GetWindowRect(window, &rect);
     CHECK(Same(rect, RECT{ 30, 40, 830, 640 }));
     MoveWindow(window, 0, 0, width, height, FALSE);
-    SetWindowPos(window, nullptr, 0, 0, 1366 + frame.Width(), 768 + frame.Height(), SWP_NOZORDER | SWP_NOMOVE);
+    const auto smallWidth = (monitor.right - monitor.left) * 2 / 3, smallHeight = (monitor.bottom - monitor.top) * 2 / 3;
+    SetWindowPos(window, nullptr, 0, 0, smallWidth + frame.Width(), smallHeight + frame.Height(), SWP_NOZORDER | SWP_NOMOVE);
     GetWindowRect(window, &rect);
-    CHECK(Same(rect, WindowStyle::WindowRect(monitor, 1366, 768, frame)));
+    CHECK(Same(rect, WindowStyle::WindowRect(monitor, smallWidth, smallHeight, frame)));
     CHECK(rect.top >= monitor.top);
     WindowStyle::Follow(window, true);
     MoveWindow(window, 30, 40, width, height, FALSE);
