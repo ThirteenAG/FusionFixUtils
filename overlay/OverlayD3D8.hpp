@@ -18,14 +18,17 @@ namespace asi_overlay
     public:
         // Call immediately before Present (after the game's EndScene/UI). `source` is the source rectangle the game gives
         // Present: a game in a window may keep a back buffer as large as the desktop and show only that part of it.
-        void Present(IDirect3DDevice8* current, HMODULE module, const RECT* source = nullptr)
+        // `window` is for games that make their device without a focus window.
+        void Present(IDirect3DDevice8* current, HMODULE module, const RECT* source = nullptr, HWND window = nullptr)
         {
             if (!current) return;
             if (device != current)
             {
                 ShutdownRenderer();
                 D3DDEVICE_CREATION_PARAMETERS parameters{};
-                if (FAILED(current->GetCreationParameters(&parameters)) || !Initialize(parameters.hFocusWindow, module)) return;
+                if (FAILED(current->GetCreationParameters(&parameters))) return;
+                if (!window) window = parameters.hFocusWindow;
+                if (!window || !Initialize(window, module)) return;
                 Scope scope(*this);
                 auto& io = ImGui::GetIO();
                 io.BackendRendererName = "OverlayD3D8";
