@@ -872,7 +872,7 @@ namespace asi_automation
             HANDLE connectEvent = CreateEventW(nullptr, TRUE, FALSE, nullptr);
             OVERLAPPED connect{};
             HANDLE listening = INVALID_HANDLE_VALUE;
-            bool first = true;
+            bool first = true, connected = false;
             Log("serving " + Narrow(name));
 
             for (;;)
@@ -892,11 +892,14 @@ namespace asi_automation
                     {
                         connect = {};
                         connect.hEvent = connectEvent;
+                        connected = false;
                         ResetEvent(connectEvent);
                         if (!ConnectNamedPipe(listening, &connect))
                         {
                             DWORD e = GetLastError();
-                            if (e == ERROR_PIPE_CONNECTED)
+                            // A client that came before the call: connect holds no result then
+                            connected = e == ERROR_PIPE_CONNECTED;
+                            if (connected)
                                 SetEvent(connectEvent);
                             else if (e != ERROR_IO_PENDING)
                             {
@@ -927,7 +930,7 @@ namespace asi_automation
                 if (waitConnect && wait == WAIT_OBJECT_0 + 1)
                 {
                     DWORD bytes = 0;
-                    if (GetOverlappedResult(listening, &connect, &bytes, FALSE) || GetLastError() == ERROR_PIPE_CONNECTED)
+                    if (connected || GetOverlappedResult(listening, &connect, &bytes, FALSE))
                     {
                         auto c = std::make_unique<Client>();
                         c->id = nextClient++;

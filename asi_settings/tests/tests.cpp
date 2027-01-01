@@ -847,8 +847,9 @@ namespace
 
         ~LinkClient() { Close(); }
 
-        // The link's thread makes the pipe a moment after Start: waits for it up to timeout
-        bool Open(DWORD timeout = 2000)
+        // The link's thread makes the pipe a moment after Start: waits for it up to timeout, without a pause between the
+        // attempts when pause is false
+        bool Open(DWORD timeout = 2000, bool pause = true)
         {
             wchar_t name[64];
             swprintf_s(name, L"%s%lu", ASI_SETTINGS_LINK_PIPE, GetCurrentProcessId());
@@ -860,7 +861,7 @@ namespace
                     return true;
                 if (GetLastError() == ERROR_PIPE_BUSY)
                     WaitNamedPipeW(name, 100);
-                else
+                else if (pause)
                     Sleep(10);
                 if (GetTickCount64() > until)
                     return false;
@@ -1096,6 +1097,18 @@ namespace
         CHECK(again.Open() && again.Request(R"({"cmd":"settings.get","plugin":"LinkA","setting":"MAIN.Level"})").Str("value") == "4");
         again.Close();
         reinterpret_cast<Stop>(fn(b, "LinkTest_Stop"))();
+
+        // A client that connects the moment the pipe appears, before the link waits for one, is served like any other
+        int served = 0;
+        for (int i = 0; i < 300; i++)
+        {
+            reinterpret_cast<Init>(fn(b, "LinkTest_Start"))();
+            LinkClient early;
+            served += early.Open(2000, false) && early.Request(R"({"cmd":"hello","protocol":1})").Bool("ok");
+            early.Close();
+            reinterpret_cast<Stop>(fn(b, "LinkTest_Stop"))();
+        }
+        CHECK(served == 300);
         // The plugins stay loaded: a change callback may still point into them
         for (auto name : { L"LinkPluginA.cfg", L"LinkPluginB.cfg" })
             DeleteFileW((folder / name).c_str());
