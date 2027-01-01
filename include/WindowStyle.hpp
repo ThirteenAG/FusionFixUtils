@@ -47,7 +47,7 @@ namespace WindowStyle
         {
             HWND window = nullptr;
             LONG width = 0, height = 0;
-            bool following = false, moving = false, framed = false, marked = false, hiddenBorder = false;
+            bool following = false, placed = false, moving = false, framed = false, marked = false, hiddenBorder = false;
         };
 
         inline Allowed* AllowedFor(HWND window, bool add)
@@ -197,7 +197,7 @@ namespace WindowStyle
         {
             HWND window = state.window;
             RECT client{};
-            bool covering = state.following && IsWindowVisible(window) && !IsIconic(window) && !IsZoomed(window) &&
+            bool covering = (state.following || state.placed) && IsWindowVisible(window) && !IsIconic(window) && !IsZoomed(window) &&
                 GetClientRect(window, &client);
             if (covering)
             {
@@ -222,7 +222,7 @@ namespace WindowStyle
                 state.moving = true;
             if (message == WM_NCDESTROY)
             {
-                state.following = false;
+                state.following = state.placed = false;
                 UpdateShell(state);
                 state = {};
             }
@@ -254,11 +254,11 @@ namespace WindowStyle
                 info->ptMaxTrackSize.x = (std::max)(info->ptMaxTrackSize.x, width);
                 info->ptMaxTrackSize.y = (std::max)(info->ptMaxTrackSize.y, height);
             }
-            if (!state.following)
+            if (!state.following && !state.placed)
                 return result;
 
             // Adjust the pending move in place. A second SetWindowPos here can recurse into the game.
-            if (message == WM_WINDOWPOSCHANGING && !state.moving && !IsIconic(window) && !IsZoomed(window))
+            if (message == WM_WINDOWPOSCHANGING && state.following && !state.moving && !IsIconic(window) && !IsZoomed(window))
             {
                 auto pos = reinterpret_cast<WINDOWPOS*>(lParam);
                 RECT rect{};
@@ -378,21 +378,32 @@ namespace WindowStyle
         auto monitor = MonitorRect(window, preferred);
         auto frame = FrameOf(window);
         auto rect = WindowRect(monitor, clientWidth, clientHeight, frame);
-        bool desktopSize = CoversMonitor(monitor, clientWidth, clientHeight);
         detail::AllowSize(window, rect.right - rect.left, rect.bottom - rect.top);
         MoveWindow(window, rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top, repaint);
         SquareCorners(window);
-        // Bordered at desktop size: the taskbar hides as for borderless, and Windows 11's 1-pixel border gets no colour
-        // so no line shows at the screen's edges
-        bool covering = desktopSize && frame.Height() > 0;
-        detail::BorderColor(window, covering);
-        detail::MarkFullscreen(window, desktopSize);
+        // At desktop size the taskbar stays behind the window while it is active, and a frame's 1-pixel border gets no
+        // colour so no line shows at the screen's edges
+        auto state = detail::AllowedFor(window, false);
+        if (state && GetWindowThreadProcessId(window, nullptr) == GetCurrentThreadId())
+        {
+            state->placed = true;
+            detail::UpdateShell(*state);
+        }
+        else
+        {
+            // Placed from another thread, the window's activation can't be followed
+            bool desktopSize = CoversMonitor(monitor, clientWidth, clientHeight);
+            detail::BorderColor(window, desktopSize && frame.Height() > 0);
+            detail::MarkFullscreen(window, desktopSize);
+        }
         return rect;
     }
 
     // The window isn't placed any more (exclusive fullscreen): the shell's and DWM's defaults again
     inline void Unplace(HWND window)
     {
+        if (auto state = detail::AllowedFor(window, false))
+            state->placed = state->marked = state->hiddenBorder = false;
         detail::BorderColor(window, false);
         detail::MarkFullscreen(window, false);
     }
